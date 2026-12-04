@@ -1,0 +1,40 @@
+{
+  "version": 3,
+  "cmakeMinimumRequired": { "major": 3, "minor": 20, "patch": 0 },
+  "configurePresets": [
+    {
+      "name": "windows-debug",
+      "displayName": "Windows Debug (x64)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/debug",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "windows-release",
+      "displayName": "Windows Release (x64)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "windows-release-x86",
+      "displayName": "Windows Release (x86)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-x86",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "windows-release-arm64",
+      "displayName": "Windows Release (ARM64)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/release-arm64",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    }
+  ],
+  "buildPresets": [
+    { "name": "debug",         "configurePreset": "windows-debug" },
+    { "name": "release",       "configurePreset": "windows-release" },
+    { "name": "release-x86",   "configurePreset": "windows-release-x86" },
+    { "name": "release-arm64", "configurePreset": "windows-release-arm64" }
+  ]
+}

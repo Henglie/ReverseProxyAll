@@ -1,0 +1,24 @@
+Reverse Proxy All (反代一切 / RPA)
+Copyright 2026 Henglie (EternalBlaze)
+
+This product includes software developed by Henglie (https://github.com/Henglie/ReverseProxyAll),
+licensed under the Apache License, Version 2.0.
+
+========================================================================
+Third-Party Components & Attributions
+========================================================================
+
+1. SQLite (3.53.4 amalgamation)
+   - Location: third_party/sqlite/
+   - License: Public Domain
+   - Upstream: https://www.sqlite.org/
+
+2. Node-API (N-API v8) C Headers
+   - Location: third_party/node_api/
+   - License: MIT License (Node.js contributors)
+   - Upstream: https://github.com/nodejs/node
+
+3. Google Material Symbols (svg-400 Rounded path data)
+   - Location: adapters/dsh-rpa/ui/widget.js
+   - License: Apache License 2.0
+   - Upstream: https://fonts.google.com/icons

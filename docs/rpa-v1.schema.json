@@ -1,0 +1,144 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/Henglie/ReverseProxyAll/schemas/rpa-v1.schema.json",
+  "title": "RPA/1 Message Envelope",
+  "type": "object",
+  "required": ["protocol", "session", "turn", "request_nonce", "type"],
+  "additionalProperties": false,
+  "properties": {
+    "protocol": {
+      "const": "RPA/1"
+    },
+    "session": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "turn": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "request_nonce": {
+      "type": "string",
+      "minLength": 4,
+      "maxLength": 128
+    },
+    "tool_manifest_version": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "type": {
+      "type": "string",
+      "enum": ["tool_calls", "final", "question", "error"]
+    },
+    "message": {
+      "type": "string"
+    },
+    "error_code": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "need_full_sync": {
+      "type": "boolean"
+    },
+    "calls": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "arguments"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "arguments": {
+            "type": "object"
+          }
+        }
+      }
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "path"],
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260
+          },
+          "role": {
+            "type": "string",
+            "enum": ["output", "code", "image", "archive", "document", "binary"]
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[a-fA-F0-9]{64}$"
+          }
+        }
+      }
+    },
+    "inline_files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "content"],
+        "additionalProperties": false,
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 260
+          },
+          "content": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "type": { "const": "tool_calls" } } },
+      "then": {
+        "required": ["calls"],
+        "properties": {
+          "calls": { "minItems": 1 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "question" } } },
+      "then": {
+        "required": ["message"],
+        "properties": {
+          "message": { "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": { "properties": { "type": { "const": "error" } } },
+      "then": {
+        "required": ["message"],
+        "properties": {
+          "message": { "minLength": 1 }
+        }
+      }
+    }
+  ]
+}

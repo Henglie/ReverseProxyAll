@@ -1,0 +1,303 @@
+#include "platform/windows/win_util.h"
+
+#include "core/json.h"
+#include "core/sha256.h"
+
+#include <winsock2.h>
+#include <ws2tcpip.h>
+#include <windows.h>
+#include <bcrypt.h>
+#include <shellapi.h>
+#include <shlobj.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+#include <vector>
+
+namespace rpa::win {
+
+std::wstring Utf8ToWide(const std::string& s) {
+    if (s.empty()) return {};
+    int len = ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (len <= 0) return {};
+    std::wstring w(static_cast<size_t>(len), L'\0');
+    ::MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), w.data(), len);
+    return w;
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    int len = ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (len <= 0) return {};
+    std::string s(static_cast<size_t>(len), '\0');
+    ::WideCharToMultiByte(CP_UTF8, 0, w.data(), static_cast<int>(w.size()), s.data(), len, nullptr, nullptr);
+    return s;
+}
+
+std::filesystem::path GetExeDirectory() {
+    wchar_t buf[MAX_PATH * 2] = {};
+    DWORD n = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
+    if (n == 0) return std::filesystem::current_path();
+    return std::filesystem::path(buf).parent_path();
+}
+
+std::filesystem::path GetDefaultDataDir() {
+    wchar_t envBuf[1024] = {};
+    DWORD n = ::GetEnvironmentVariableW(L"RPA_DATA_DIR", envBuf, static_cast<DWORD>(std::size(envBuf)));
+    if (n > 0 && n < std::size(envBuf)) {
+        return std::filesystem::path(envBuf);
+    }
+    wchar_t profBuf[1024] = {};
+    DWORD pn = ::GetEnvironmentVariableW(L"USERPROFILE", profBuf, static_cast<DWORD>(std::size(profBuf)));
+    if (pn > 0 && pn < std::size(profBuf)) {
+        return std::filesystem::path(profBuf) / L".rpa";
+    }
+    return GetExeDirectory() / L".rpa";
+}
+
+bool OpenFolderInExplorer(const std::filesystem::path& dirPath) {
+    std::error_code ec;
+    std::filesystem::create_directories(dirPath, ec);
+    auto wpath = dirPath.wstring();
+    HINSTANCE h = ::ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    return reinterpret_cast<intptr_t>(h) > 32;
+}
+
+bool WriteClipboardUtf8(const std::string& text, std::string* err) {
+    std::wstring wide = Utf8ToWide(text);
+    bool opened = false;
+    for (int i = 0; i < 10; ++i) {
+        if (::OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        ::Sleep(15);
+    }
+    if (!opened) {
+        if (err) *err = "failed to open Windows clipboard";
+        return false;
+    }
+    ::EmptyClipboard();
+    size_t bytes = (wide.size() + 1) * sizeof(wchar_t);
+    HGLOBAL hMem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!hMem) {
+        ::CloseClipboard();
+        if (err) *err = "GlobalAlloc failed for clipboard";
+        return false;
+    }
+    void* ptr = ::GlobalLock(hMem);
+    if (!ptr) {
+        ::GlobalFree(hMem);
+        ::CloseClipboard();
+        if (err) *err = "GlobalLock failed for clipboard";
+        return false;
+    }
+    std::memcpy(ptr, wide.c_str(), bytes);
+    ::GlobalUnlock(hMem);
+    if (!::SetClipboardData(CF_UNICODETEXT, hMem)) {
+        ::GlobalFree(hMem);
+        ::CloseClipboard();
+        if (err) *err = "SetClipboardData failed";
+        return false;
+    }
+    ::CloseClipboard();
+    return true;
+}
+
+bool ReadClipboardUtf8(std::string& outText, std::string* err) {
+    bool opened = false;
+    for (int i = 0; i < 10; ++i) {
+        if (::OpenClipboard(nullptr)) {
+            opened = true;
+            break;
+        }
+        ::Sleep(15);
+    }
+    if (!opened) {
+        if (err) *err = "failed to open Windows clipboard";
+        return false;
+    }
+    HANDLE hData = ::GetClipboardData(CF_UNICODETEXT);
+    if (!hData) {
+        ::CloseClipboard();
+        outText.clear();
+        return true;
+    }
+    const wchar_t* ptr = static_cast<const wchar_t*>(::GlobalLock(hData));
+    if (!ptr) {
+        ::CloseClipboard();
+        if (err) *err = "GlobalLock failed reading clipboard";
+        return false;
+    }
+    outText = WideToUtf8(ptr);
+    ::GlobalUnlock(hData);
+    ::CloseClipboard();
+    return true;
+}
+
+std::string GenerateCryptoRandomHex(size_t byteCount) {
+    std::vector<uint8_t> buf(byteCount);
+    NTSTATUS st = ::BCryptGenRandom(nullptr, buf.data(), static_cast<ULONG>(buf.size()), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
+    if (st != 0) {
+        return rpa::GenerateRandomHex(byteCount);
+    }
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string out;
+    out.reserve(byteCount * 2);
+    for (uint8_t b : buf) {
+        out.push_back(kHex[(b >> 4) & 0xF]);
+        out.push_back(kHex[b & 0xF]);
+    }
+    return out;
+}
+
+bool WriteRuntimeEndpoint(const std::filesystem::path& dataDir, const RuntimeEndpointInfo& info, std::string* err) {
+    std::error_code ec;
+    std::filesystem::create_directories(dataDir, ec);
+    Json j = Json::MakeObject();
+    j["host"] = "127.0.0.1";
+    j["port"] = static_cast<int>(info.port);
+    j["token"] = info.token;
+    j["pid"] = static_cast<int64_t>(info.pid);
+    j["version"] = info.version;
+    j["updated_at"] = CurrentIso8601Utc();
+
+    auto tmpPath = dataDir / L"runtime.json.tmp";
+    auto dstPath = dataDir / L"runtime.json";
+    std::ofstream ofs(tmpPath, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) {
+        if (err) *err = "failed writing runtime.json.tmp";
+        return false;
+    }
+    std::string text = j.dump(2);
+    ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+    ofs.close();
+    std::filesystem::rename(tmpPath, dstPath, ec);
+    if (ec) {
+        std::filesystem::copy_file(tmpPath, dstPath, std::filesystem::copy_options::overwrite_existing, ec);
+        std::filesystem::remove(tmpPath, ec);
+    }
+    return !ec;
+}
+
+bool ReadRuntimeEndpoint(const std::filesystem::path& dataDir, RuntimeEndpointInfo& out, std::string* err) {
+    auto p = dataDir / L"runtime.json";
+    std::ifstream ifs(p, std::ios::binary);
+    if (!ifs.is_open()) {
+        if (err) *err = "runtime.json not found (is ReverseProxyAll running?)";
+        return false;
+    }
+    std::ostringstream oss;
+    oss << ifs.rdbuf();
+    Json j;
+    if (!Json::Parse(oss.str(), j, err) || !j.isObject()) {
+        return false;
+    }
+    out.port = static_cast<uint16_t>(j.getInt("port", 0));
+    out.token = j.getString("token");
+    out.pid = static_cast<uint32_t>(j.getInt("pid", 0));
+    out.version = j.getString("version");
+    if (out.port == 0 || out.token.empty()) {
+        if (err) *err = "invalid runtime.json contents";
+        return false;
+    }
+    return true;
+}
+
+void RemoveRuntimeEndpointIfOwned(const std::filesystem::path& dataDir, uint32_t pid) {
+    RuntimeEndpointInfo cur;
+    if (ReadRuntimeEndpoint(dataDir, cur) && cur.pid == pid) {
+        std::error_code ec;
+        std::filesystem::remove(dataDir / L"runtime.json", ec);
+    }
+}
+
+LocalHttpResponse SendLocalHttpRequest(uint16_t port,
+                                       const std::string& method,
+                                       const std::string& path,
+                                       const std::string& token,
+                                       const std::string& body,
+                                       const std::string& contentType,
+                                       int timeoutMs) {
+    LocalHttpResponse res;
+    WSADATA wsa{};
+    if (::WSAStartup(MAKEWORD(2, 2), &wsa) != 0) {
+        res.error = "WSAStartup failed";
+        return res;
+    }
+
+    SOCKET s = ::socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+    if (s == INVALID_SOCKET) {
+        ::WSACleanup();
+        res.error = "socket creation failed";
+        return res;
+    }
+
+    DWORD tv = static_cast<DWORD>(timeoutMs);
+    ::setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+    ::setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&tv), sizeof(tv));
+
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = ::htons(port);
+    ::inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+    if (::connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0) {
+        ::closesocket(s);
+        ::WSACleanup();
+        res.error = "connection refused on 127.0.0.1:" + std::to_string(port);
+        return res;
+    }
+
+    std::ostringstream req;
+    req << method << " " << path << " HTTP/1.1\r\n"
+        << "Host: 127.0.0.1:" << port << "\r\n"
+        << "Connection: close\r\n";
+    if (!token.empty()) req << "X-RPA-Token: " << token << "\r\n";
+    if (!body.empty()) {
+        req << "Content-Type: " << contentType << "\r\n"
+            << "Content-Length: " << body.size() << "\r\n";
+    }
+    req << "\r\n" << body;
+
+    std::string rawReq = req.str();
+    size_t sent = 0;
+    while (sent < rawReq.size()) {
+        int n = ::send(s, rawReq.data() + sent, static_cast<int>(rawReq.size() - sent), 0);
+        if (n <= 0) {
+            ::closesocket(s);
+            ::WSACleanup();
+            res.error = "failed sending HTTP request";
+            return res;
+        }
+        sent += static_cast<size_t>(n);
+    }
+
+    std::string rawResp;
+    char buf[8192];
+    while (true) {
+        int n = ::recv(s, buf, sizeof(buf), 0);
+        if (n <= 0) break;
+        rawResp.append(buf, static_cast<size_t>(n));
+    }
+    ::closesocket(s);
+    ::WSACleanup();
+
+    auto hdrEnd = rawResp.find("\r\n\r\n");
+    if (hdrEnd == std::string::npos) {
+        res.error = "malformed HTTP response";
+        return res;
+    }
+    std::string statusLine = rawResp.substr(0, rawResp.find("\r\n"));
+    auto sp1 = statusLine.find(' ');
+    if (sp1 != std::string::npos) {
+        res.statusCode = std::atoi(statusLine.c_str() + sp1 + 1);
+    }
+    res.body = rawResp.substr(hdrEnd + 4);
+    return res;
+}
+
+}  // namespace rpa::win
