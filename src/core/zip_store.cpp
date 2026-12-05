@@ -610,18 +610,17 @@ bool ParseCentralDirectory(const std::vector<uint8_t>& buf,
 }  // namespace
 
 uint32_t Crc32(const uint8_t* data, size_t len) {
-    static uint32_t table[256];
-    static bool initialized = false;
-    if (!initialized) {
+    static const std::array<uint32_t, 256> table = []() {
+        std::array<uint32_t, 256> t{};
         for (uint32_t i = 0; i < 256; ++i) {
             uint32_t c = i;
             for (int k = 0; k < 8; ++k) {
                 c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
             }
-            table[i] = c;
+            t[i] = c;
         }
-        initialized = true;
-    }
+        return t;
+    }();
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < len; ++i) {
         crc = table[(crc ^ data[i]) & 0xFFu] ^ (crc >> 8);
@@ -791,9 +790,13 @@ ZipExtractResult SafeExtractZipFile(const std::filesystem::path& zipPath,
             res.errorMessage = "failed canonicalizing target path: " + entry.name;
             return res;
         }
-        auto destStr = canonDest.u8string();
-        auto targetStr = targetPath.u8string();
-        if (targetStr.size() <= destStr.size() || targetStr.compare(0, destStr.size(), destStr) != 0) {
+        auto destStr = canonDest.generic_u8string();
+        auto targetStr = targetPath.generic_u8string();
+        while (destStr.size() > 1 && destStr.back() == '/') destStr.pop_back();
+        bool insideDest = targetStr.size() > destStr.size()
+                          && targetStr.compare(0, destStr.size(), destStr) == 0
+                          && (destStr.back() == '/' || targetStr[destStr.size()] == '/');
+        if (!insideDest) {
             res.errorCode = "ZIP_PATH_TRAVERSAL";
             res.errorMessage = "extracted target escapes destination directory: " + entry.name;
             return res;

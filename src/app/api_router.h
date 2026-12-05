@@ -5,6 +5,7 @@
 #include "platform/windows/http_server.h"
 
 #include <memory>
+#include <mutex>
 #include <string>
 
 namespace rpa::app {
@@ -20,6 +21,7 @@ private:
     void watchActiveTurnArtifacts(const std::string& turnId);
 
     RelayEngine& engine_;
+    std::mutex watchMu_;
     win::DirectoryWatcher watcher_;
     std::string watchedTurnId_;
 };

@@ -822,6 +822,195 @@ bool TestUtf8TruncationCheckpointAndAntiHallucination() {
     return true;
 }
 
+// ── Test 9: Protocol Reliability, UTF-8 Batching, Security & Cancel Rollback Fixes ──
+bool TestReliabilitySecurityAndEdgeCaseFixes() {
+    auto isValidUtf8 = [](const std::string& s) -> bool {
+        size_t i = 0;
+        while (i < s.size()) {
+            unsigned char c = static_cast<unsigned char>(s[i]);
+            if (c <= 0x7F) {
+                ++i;
+            } else if ((c & 0xE0) == 0xC0) {
+                if (i + 1 >= s.size() || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80) return false;
+                i += 2;
+            } else if ((c & 0xF0) == 0xE0) {
+                if (i + 2 >= s.size()
+                    || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80
+                    || (static_cast<unsigned char>(s[i + 2]) & 0xC0) != 0x80) return false;
+                i += 3;
+            } else if ((c & 0xF8) == 0xF0) {
+                if (i + 3 >= s.size()
+                    || (static_cast<unsigned char>(s[i + 1]) & 0xC0) != 0x80
+                    || (static_cast<unsigned char>(s[i + 2]) & 0xC0) != 0x80
+                    || (static_cast<unsigned char>(s[i + 3]) & 0xC0) != 0x80) return false;
+                i += 4;
+            } else {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // 9a. Safe deterministic wrap_flat_call_args repair + strict schema enforcement
+    rpa::TurnExpectation exp;
+    exp.sessionId = "s_fix9";
+    exp.turnNumber = 2;
+    exp.requestNonce = "r_fix999";
+    exp.tools = SampleTools();
+    exp.language = "en";
+
+    std::string flatValid = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_1\",\"name\":\"edit\",\"filePath\":\"a.cpp\",\"content\":\"int x=1;\"}]}\n```";
+    auto rf1 = rpa::ParseAndValidateRpaResponse(flatValid, exp);
+    EXPECT_TRUE(rf1.ok);
+    EXPECT_EQ(rf1.envelope.calls.size(), static_cast<size_t>(1));
+    EXPECT_EQ(rf1.envelope.calls[0].arguments.getString("filePath"), std::string("a.cpp"));
+    EXPECT_EQ(rf1.envelope.calls[0].arguments.getString("content"), std::string("int x=1;"));
+    EXPECT_TRUE(!rf1.repairs.empty() && rf1.repairs[0].rule == "wrap_flat_call_args");
+
+    // Flat args missing required param MUST still fail strictly
+    std::string flatMissing = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_2\",\"name\":\"edit\",\"filePath\":\"a.cpp\"}]}\n```";
+    auto rf2 = rpa::ParseAndValidateRpaResponse(flatMissing, exp);
+    EXPECT_TRUE(!rf2.ok);
+    EXPECT_EQ(rf2.errorCode, std::string("MISSING_REQUIRED_PARAM"));
+
+    // Flat args with undeclared extra key MUST NOT hoist
+    std::string flatUnknown = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_3\",\"name\":\"read\",\"filePath\":\"a.cpp\",\"unknownKey\":123}]}\n```";
+    auto rf3 = rpa::ParseAndValidateRpaResponse(flatUnknown, exp);
+    EXPECT_TRUE(!rf3.ok);
+    EXPECT_EQ(rf3.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    // 9b. Deterministic close_missing_object_brace_in_array for exact '}]}' and '},{"id":' typos inside closed fences;
+    //     other unbalanced braces give precise INVALID_JSON hint; true truncation stays INCOMPLETE_PROTOCOL_BLOCK.
+    std::string droppedCallBraceEnd = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_1\",\"name\":\"edit\",\"args\":{\"filePath\":\"index.html\",\"content\":\"<h1>hi</h1>\"}]}\n```";
+    auto rbc1 = rpa::ParseAndValidateRpaResponse(droppedCallBraceEnd, exp);
+    EXPECT_TRUE(rbc1.ok);
+    EXPECT_EQ(rbc1.envelope.calls.size(), static_cast<size_t>(1));
+    EXPECT_EQ(rbc1.envelope.calls[0].arguments.getString("filePath"), std::string("index.html"));
+    EXPECT_TRUE(!rbc1.repairs.empty() && rbc1.repairs[0].rule == "close_missing_object_brace_in_array");
+
+    std::string droppedCallBraceMid = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_1\",\"name\":\"edit\",\"args\":{\"filePath\":\"index.html\",\"content\":\"<h1>hi</h1>\"},{\"id\":\"c2_2\",\"name\":\"run_tests\",\"args\":{\"filter\":\"ui\"}}]}\n```";
+    auto rbc2 = rpa::ParseAndValidateRpaResponse(droppedCallBraceMid, exp);
+    EXPECT_TRUE(rbc2.ok);
+    EXPECT_EQ(rbc2.envelope.calls.size(), static_cast<size_t>(2));
+    EXPECT_EQ(rbc2.envelope.calls[1].name, std::string("run_tests"));
+    EXPECT_TRUE(!rbc2.repairs.empty() && rbc2.repairs[0].rule == "close_missing_object_brace_in_array");
+
+    // Non-array-element missing outer root '}' MUST NOT be auto-closed; emits precise INVALID_JSON + English retry prompt
+    std::string droppedRootBrace = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_1\",\"name\":\"read\",\"args\":{\"filePath\":\"index.html\"}}]\n```";
+    auto rb1 = rpa::ParseAndValidateRpaResponse(droppedRootBrace, exp);
+    EXPECT_TRUE(!rb1.ok);
+    EXPECT_EQ(rb1.errorCode, std::string("INVALID_JSON"));
+    EXPECT_TRUE(rb1.errorMessage.find("missing 1 closing '}'") != std::string::npos);
+    // English retry prompt verified + anti-ban clean
+    EXPECT_TRUE(rb1.retryPrompt.find("failed format validation") != std::string::npos);
+    EXPECT_TRUE(rb1.retryPrompt.find("RPA/1") == std::string::npos);
+    EXPECT_TRUE(rb1.retryPrompt.find("proxy") == std::string::npos);
+
+    std::string trueTrunc = "```json\n{\"tag\":\"s_fix9/2/r_fix999\",\"calls\":[{\"id\":\"c2_1\",\"name\":\"edit\",\"args\":{\"content\":\"<h1>unclosed string\n```\n";
+    auto rb2 = rpa::ParseAndValidateRpaResponse(trueTrunc, exp);
+    EXPECT_TRUE(!rb2.ok);
+    EXPECT_EQ(rb2.errorCode, std::string("INCOMPLETE_PROTOCOL_BLOCK"));
+
+    // 9c. Prompt builder parameter ordering (required + filePath before content) & UTF-8 safe description/system truncation
+    rpa::HostToolDef writeTool;
+    writeTool.name = "write";
+    writeTool.description = "\xE5\x88\x9B\xE5\xBB\xBA\xE6\x88\x96\xE8\xA6\x86\xE7\x9B\x96\xE5\xB7\xA5\xE4\xBD\x9C\xE5\x8C\xBA\xE5\x86\x85\xE7\x9A\x84\xE6\x9C\xAC\xE5\x9C\xB0\xE6\x96\x87\xE4\xBB\xB6\xEF\xBC\x8C\xE6\x94\xAF\xE6\x8C\x81\xE8\x87\xAA\xE5\x8A\xA8\xE5\x88\x9B\xE5\xBB\xBA\xE7\x88\xB6\xE7\x9B\xAE\xE5\xBD\x95\xE5\xB9\xB6\xE8\xAE\xB0\xE5\xBD\x95\xE5\xAE\xA1\xE8\xAE\xA1\xE6\x97\xA5\xE5\xBF\x97\xE4\xBF\xA1\xE6\x81\xAF";
+    rpa::Json::Parse(R"({"type":"object","required":["content","filePath"],"properties":{"optionalFlag":{"type":"boolean"},"content":{"type":"string"},"filePath":{"type":"string"}}})",
+                     writeTool.parametersSchema);
+    rpa::PromptBuildInput pbi;
+    pbi.sessionId = "s_ord";
+    pbi.turnNumber = 1;
+    pbi.requestNonce = "r_ord";
+    pbi.syncMode = rpa::ContextSyncMode::Full;
+    pbi.isFirstTurnInWebChat = true;
+    pbi.tools = {writeTool};
+    pbi.hostSystemPrompt = std::string(700, 'A') + "\xE4\xB8\xAD\xE6\x96\x87\xE8\xAF\xB4\xE6\x98\x8E";
+    for (int k = 0; k < 200; ++k) pbi.hostSystemPrompt += "\xE4\xB8\xAD\xE6\x96\x87\xE6\xB5\x8B\xE8\xAF\x95";
+    pbi.messages.push_back({"user", "Create index.html"});
+    std::string built = rpa::BuildWebPrompt(pbi);
+    EXPECT_TRUE(isValidUtf8(built));
+    auto fpPos = built.find("filePath*");
+    auto ctPos = built.find("content*");
+    auto optPos = built.find("optionalFlag?");
+    EXPECT_TRUE(fpPos != std::string::npos && ctPos != std::string::npos && optPos != std::string::npos);
+    EXPECT_TRUE(fpPos < ctPos && ctPos < optPos);
+
+    // 9d. FilePackager Mode A large UTF-8 file splitting: valid UTF-8 + part <= totalParts
+    auto tmp = MakeTempDir("fix9");
+    auto ws = tmp / "ws";
+    std::string bigZhFile;
+    for (int i = 0; i < 400; ++i) bigZhFile += "\xE4\xB8\xAD\xE6\x96\x87\xE5\x86\x85\xE5\xAE\xB9\xE5\x9D\x97_" + std::to_string(i) + "\n";
+    WriteTextFile(ws / "big_zh.txt", bigZhFile);
+    rpa::PackageFilesRequest pkgReq;
+    pkgReq.sessionId = "s_pkg9";
+    pkgReq.turnNumber = 1;
+    pkgReq.syncMode = rpa::ContextSyncMode::Full;
+    pkgReq.profile = rpa::WebProfile::Default();
+    pkgReq.profile.textBatchMaxChars = 4000;
+    pkgReq.workspaceRoot = ws;
+    pkgReq.turnRequestDir = tmp / "req";
+    pkgReq.candidates.push_back({ws / "big_zh.txt", "context", 0});
+    auto packaged = rpa::PackageTurnFiles(pkgReq);
+    EXPECT_TRUE(packaged.textBatches.size() >= 2);
+    for (size_t bi = 0; bi < packaged.textBatches.size(); ++bi) {
+        EXPECT_TRUE(isValidUtf8(packaged.textBatches[bi]));
+        std::string expectedMarker = "#part" + std::to_string(bi + 1) + "/" + std::to_string(packaged.textBatches.size());
+        EXPECT_TRUE(packaged.textBatches[bi].find(expectedMarker) != std::string::npos);
+    }
+
+    // 9e. SecurityPolicy: Windows reserved names, trailing dot/space, large PEM O(N) redaction, new secret patterns
+    std::string norm, reason;
+    EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("CON", norm, reason));
+    EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("sub/nul.txt", norm, reason));
+    EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("COM1", norm, reason));
+    EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("report.pdf.", norm, reason));
+    EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("file ", norm, reason));
+    EXPECT_TRUE(rpa::SecurityPolicy::ValidateArtifactRelativePath("reports/console.txt", norm, reason));
+
+    std::string hugePem = "prefix -----BEGIN RSA PRIVATE KEY-----\n" + std::string(60000, 'M') + "\n-----END RSA PRIVATE KEY----- suffix";
+    std::string redPem = rpa::SecurityPolicy::RedactSecretsForLog(hugePem);
+    EXPECT_TRUE(redPem.find("[REDACTED_PRIVATE_KEY]") != std::string::npos);
+    EXPECT_TRUE(redPem.find("MMMMMM") == std::string::npos);
+
+    std::string multiSecrets = "gh=github_pat_11ABCDEFGH012345678901234 g=AIzaSyDaGmWKa4JsXZ-HjGw7ISLn_3namBGewQe sl=xoxb-1234567890-abcdef123456";
+    auto secFindings = rpa::SecurityPolicy::ScanContentSecrets(multiSecrets);
+    EXPECT_TRUE(secFindings.size() >= 3);
+    std::string redMulti = rpa::SecurityPolicy::RedactSecretsForLog(multiSecrets);
+    EXPECT_TRUE(redMulti.find("github_pat_") == std::string::npos);
+    EXPECT_TRUE(redMulti.find("AIzaSyDa") == std::string::npos);
+    EXPECT_TRUE(redMulti.find("xoxb-12345") == std::string::npos);
+
+    // 9f. Cancelling an uncommitted Full turn rolls back contextMode=Full & sentMessageCount=0
+    {
+        rpa::RelayEngine engine;
+        EXPECT_TRUE(engine.init(tmp / "eng_data"));
+        rpa::HostTurnRequest req1;
+        req1.hostType = "dsh";
+        req1.hostSessionId = "cancel_full_sess";
+        req1.profileId = "rpa-text";
+        req1.workspaceRoot = ws.u8string();
+        req1.tools = SampleTools();
+        req1.messages.push_back({"user", "First attempt to cancel"});
+        auto t1 = engine.createHostTurn(req1);
+        EXPECT_EQ(t1.syncMode, rpa::ContextSyncMode::Full);
+        EXPECT_TRUE(engine.cancelTurn(t1.turnId, "user aborted before sending"));
+
+        // Second turn in same session MUST still be Full (never Delta to a blank web chat!)
+        auto t2 = engine.createHostTurn(req1);
+        EXPECT_EQ(t2.syncMode, rpa::ContextSyncMode::Full);
+        EXPECT_TRUE(t2.promptText.find("First attempt to cancel") != std::string::npos);
+
+        // Verify rpa-smart built-in preset is seeded alongside the 3 classic presets
+        auto smartProf = engine.getProfile("rpa-smart");
+        EXPECT_TRUE(smartProf.has_value());
+        EXPECT_EQ(smartProf->repairMode, std::string("smart"));
+        engine.shutdown();
+    }
+
+    std::filesystem::remove_all(tmp);
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -835,6 +1024,7 @@ int main() {
     RunTest("6. Loopback HTTP Server Auth, Policy Guard & Concurrent Long-Poll", TestLoopbackHttpSecurityAndApi);
     RunTest("7. Anti-Ban Stealth Prompt Leakage & Compactness Audit", TestStealthPromptAntiBan);
     RunTest("8. UTF-8 Safe Log Truncation, Checkpoint Top Entries & Anti-Hallucination Rule", TestUtf8TruncationCheckpointAndAntiHallucination);
+    RunTest("9. Protocol Reliability, UTF-8 Batching, Security & Cancel Rollback Fixes", TestReliabilitySecurityAndEdgeCaseFixes);
 
     std::cout << "=== Summary: " << gPassed << " passed, " << gFailed << " failed ===\n";
     return gFailed == 0 ? 0 : 1;

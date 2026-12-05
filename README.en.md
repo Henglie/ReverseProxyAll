@@ -15,15 +15,18 @@
 
 1. **Compact Stealth Protocol & Deterministic Validation** ([docs/protocol-rpa-v1.md](docs/protocol-rpa-v1.md)):
    - Primary output uses a standard ```` ```json ```` block with compact `"tag":"<session>/<turn>/<nonce>"` and `"calls":[...]`; plain text completions cleanly resolve to `final`.
-   - Enforces session/turn/nonce binding, tool allowlist, JSON Schema required/type checks, and `call.id` idempotency; performs Level-1 deterministic syntax repair (BOM/ZWSP, comments, smart quotes, trailing commas) while rejecting conflicting/truncated/unknown/missing-arg payloads with a concise retry prompt.
-2. **Session Sync & SQLite Persistence**:
+   - Enforces session/turn/nonce binding, tool allowlist, JSON Schema required/type checks, and `call.id` idempotency; performs Level-1 deterministic syntax repair (BOM/ZWSP, comments, smart quotes, trailing commas, unclosed array-object call braces, and schema-declared flat call arguments) while rejecting conflicting/truncated/unknown/missing-arg payloads with a bilingual retry prompt.
+2. **Optional Smart Route Mode (`rpa-smart`)**:
+   - Classic pure-manual profiles remain 100% API-key-free and small-model-free; the dedicated `rpa-smart` profile reuses any configured DSH host small model (or an OpenAI-compatible local/API endpoint such as Ollama / LM Studio).
+   - **The Web Large Model stays the sole intelligent brain**: the small model never takes over complex reasoning or independent design decisions, strictly handling toggleable read-only workspace recon (escalating gathered context to the Web AI), natural-language/malformed reply translation + verbose log compression (still validated strictly by C++), and mechanical execution of approved Web AI plans with step limits, consecutive-error circuit breakers, and one-click manual escalation.
+3. **Session Sync & SQLite Persistence**:
    - 1-to-1 local session binding with **Delta**, **Full Sync** (automatic on new web chat or profile switch), and **Checkpoint** modes; SQLite WAL crash recovery and Call ID deduplication.
-3. **Three File Packaging Modes + Isolated Response Import**:
+4. **Three File Packaging Modes + Isolated Response Import**:
    - **Mode A (Plain Text Batched)** with code-fence escaping and zero silent truncation.
    - **Mode B (`n-1` Standalone + 1 Aggregate Text Slot)** cleanly supporting `n=1`.
    - **Mode C (Uncompressed Store ZIP Bundle)** with unified `manifest.json`, SHA-256 delta dedup, and magic-byte MIME detection.
    - **Isolated Response Import** with strict ZIP security (blocks Zip Slip, absolute paths, symlinks, case-insensitive duplicates, zip bombs, and warns on executables).
-4. **Fail-Closed Embedded DSH Plugin (`adapters/dsh-rpa`)**:
+5. **Fail-Closed Embedded DSH Plugin (`adapters/dsh-rpa`)**:
    - Registers `webserver/index-inject` synchronously at boot, mounts fail-closed 3-layer trust-fenced `/dsh-rpa/*` UI & RPC routes, and exposes `ctx.llm.registerAdapter(['rpa'], adapter)` with `maxRetries = 0` and non-blocking libuv `pollTurnAsync` supporting unbounded human waits with instant `AbortSignal` cancellation.
 
 ---
@@ -44,16 +47,17 @@ node --test tests\dsh-adapter.test.mjs
 node scripts\install-dsh-desktop.mjs
 ```
 
-Restart **DSH Desktop** (no external app to launch!): click the bottom-right **RPA** pill or select one of the three built-in profiles under **Reverse Proxy All (RPA)**:
+Restart **DSH Desktop** (no external app to launch!): click the bottom-right **RPA** pill or select one of the four built-in profiles under **Reverse Proxy All (RPA)**:
 - `rpa-text` (Text Only)
 - `rpa-files` (Multi-File)
 - `rpa-zip` (ZIP Bundle)
+- `rpa-smart` (Smart Route — optional small-model recon, translation & mechanical execution handoff)
 
 See [docs/install-dsh.md](docs/install-dsh.md) and [docs/security.md](docs/security.md) for details.
 
 ## Latest Release Notes (v0.0.1)
 
-- Built as a pure embedded DSH Desktop plugin powered by an in-process C++17 Node-API addon (`rpa_core.node`, +3.74 MB RSS in `DSH Desktop.exe`), Shadow-DOM Material 3 Indigo slide-over drawer, three built-in profiles (`rpa-text` / `rpa-files` / `rpa-zip`), minimal anti-ban prompts, UTF-8 safe log truncation, DSH background title interception, per-session call idempotency, and verified across 8 C++ test suites, dual-runtime plugin tests, and 16 scenarios + 3 medium-long multi-turn pure-text end-to-end runs. See [CHANGELOG.md](CHANGELOG.md).
+- Built as a pure embedded DSH Desktop plugin powered by an in-process C++17 Node-API addon (`rpa_core.node`, +3.74 MB RSS in `DSH Desktop.exe`), Shadow-DOM Material 3 Indigo slide-over drawer, four built-in profiles (`rpa-text` / `rpa-files` / `rpa-zip` / `rpa-smart`), optional dual-source small-model smart routing (DSH host reuse + OpenAI-compatible endpoints) for read-only recon, protocol translation, and mechanical plan execution with step/error circuit breakers, hardened deterministic JSON repairs & security checks, and verified across 9 C++ test suites, dual-runtime plugin tests, and Playwright UI tests. See [CHANGELOG.md](CHANGELOG.md).
 
 ## License & Notices
 

@@ -163,8 +163,12 @@ export function serializeDshOptionsToRpaRequest(
   }
 }
 
+function estimateTokensFromChars(chars: number): number {
+  return Math.max(1, Math.ceil(Math.max(0, chars) / 4))
+}
+
 function estimateTokens(text: string): number {
-  return Math.max(1, Math.ceil(text.length / 4))
+  return estimateTokensFromChars(text.length)
 }
 
 /**
@@ -213,7 +217,7 @@ export function rpaTurnToDshChunks(turn: RpaTurnPayload): { chunks: StreamChunk[
       reason: {
         kind: 'error',
         failure: {
-          message: parsed.message || 'Web AI reported an unrecoverable RPA/1 error',
+          message: parsed.message || 'Web AI reported an unrecoverable error',
           code: parsed.error_code || 'WEB_AI_ERROR',
         },
       },
@@ -261,7 +265,7 @@ export function rpaTurnToDshChunks(turn: RpaTurnPayload): { chunks: StreamChunk[
       outputChars += call.name.length + rawArgs.length
     }
 
-    const outputTokens = estimateTokens('x'.repeat(outputChars))
+    const outputTokens = estimateTokensFromChars(outputChars)
     chunks.push({
       type: 'usage',
       usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },
@@ -280,7 +284,7 @@ export function rpaTurnToDshChunks(turn: RpaTurnPayload): { chunks: StreamChunk[
     const lines = verifiedArtifacts.map(
       (a) => `- ${a.relative_path} (${a.mime}, ${a.size_bytes} bytes) -> ${a.isolated_path}`,
     )
-    text += `\n\n[RPA Isolated Artifacts]\n${lines.join('\n')}`
+    text += `\n\n[Local Artifacts]\n${lines.join('\n')}`
   }
 
   const idx = blockIndex++
@@ -289,7 +293,7 @@ export function rpaTurnToDshChunks(turn: RpaTurnPayload): { chunks: StreamChunk[
   chunks.push({ type: 'block-end', index: idx, block: { type: 'text', text } })
   outputChars += text.length
 
-  const outputTokens = estimateTokens('x'.repeat(outputChars))
+  const outputTokens = estimateTokensFromChars(outputChars)
   chunks.push({
     type: 'usage',
     usage: { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens },

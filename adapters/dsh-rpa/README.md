@@ -7,6 +7,7 @@ Embedded Cordis plugin connecting **DeepSeek Harness (DSH Desktop)** to the in-p
 - `rpa-text` (Text Only)
 - `rpa-files` (Multi-File, `n-1` standalone + 1 aggregate slot)
 - `rpa-zip` (ZIP Store Bundle)
+- `rpa-smart` (Smart Route — optional small-model read-only recon, protocol translation & mechanical plan execution)
 
 ## Build & Test
 

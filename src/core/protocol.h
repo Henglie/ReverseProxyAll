@@ -74,6 +74,7 @@ struct TurnExpectation {
     std::string toolManifestVersion;
     std::vector<HostToolDef> tools;
     std::set<std::string> committedCallIds;
+    std::string language = "zh";
 };
 
 struct ParseValidationResult {

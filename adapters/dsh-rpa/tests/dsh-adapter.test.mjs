@@ -1,13 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import http from 'node:http'
 import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { apply, name as pluginName, serializeDshOptionsToRpaRequest } from '../dist/index.js'
+import { apply, name as pluginName, rpaTurnToDshChunks, serializeDshOptionsToRpaRequest } from '../dist/index.js'
 
 const adapterRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -198,6 +199,9 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   const badOrigin = await callRoute(routes, '/dsh-rpa/rpc', 'POST', { origin: 'https://attacker.example' }, { method: 'GET', path: '/api/v1/health' })
   assert.equal(badOrigin.statusCode, 403)
 
+  const nullOrigin = await callRoute(routes, '/dsh-rpa/rpc', 'POST', { origin: 'null' }, { method: 'GET', path: '/api/v1/health' })
+  assert.equal(nullOrigin.statusCode, 403, 'Origin: null (sandboxed iframe CSRF) must be rejected')
+
   const okDesktopOrigin = await callRoute(routes, '/dsh-rpa/rpc', 'POST', { origin: 'dsh-app://app' }, { method: 'GET', path: '/api/v1/health' })
   assert.equal(okDesktopOrigin.statusCode, 200)
 
@@ -207,12 +211,13 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   assert.equal(thrownFence.statusCode, 403)
   hostFenceMode = 'allow'
 
-  // 4. Verify dynamic model discovery from in-process SQLite (new rpa-text / rpa-files / rpa-zip names)
+  // 4. Verify dynamic model discovery from in-process SQLite (4 built-in presets including rpa-smart)
   const models = await registeredAdapter.listModels('rpa')
-  assert.ok(models.length >= 3)
+  assert.ok(models.length >= 4)
   assert.ok(models.some((m) => m.id === 'rpa-text' && m.name === '反代一切-仅文本'))
   assert.ok(models.some((m) => m.id === 'rpa-files' && m.name === '反代一切-多文件'))
   assert.ok(models.some((m) => m.id === 'rpa-zip' && m.name === '反代一切-ZIP打包'))
+  assert.ok(models.some((m) => m.id === 'rpa-smart' && m.name === '反代一切-智能路由'))
   // Legacy model alias resolves transparently
   const resolvedLegacy = await registeredAdapter.resolveModel('rpa', 'web-ai-limited-files')
   assert.equal(resolvedLegacy.id, 'rpa-files')
@@ -417,4 +422,430 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
     tmpDataDir,
   )
   assert.equal(translated.messages[1].content, 'FILE_OK_42')
+
+  // 10. Anti-ban hygiene on artifact translation & UI widget regression checks
+  const artResult = rpaTurnToDshChunks({
+    turn_id: 's_1_t1_abc',
+    session_id: 's_1',
+    turn_number: 1,
+    request_nonce: 'r_1',
+    status: 'READY',
+    prompt_text: 'test',
+    parsed_response: { type: 'final', message: 'Built report.' },
+    artifacts: {
+      artifacts: [
+        {
+          id: 'a1',
+          relative_path: 'report.txt',
+          isolated_path: 'C:/tmp/report.txt',
+          mime: 'text/plain',
+          size_bytes: 12,
+          sha256: 'deadbeef',
+        },
+      ],
+    },
+  })
+  const artText = artResult.chunks.find((c) => c.type === 'block-end' && c.block.type === 'text')?.block.text || ''
+  assert.ok(artText.includes('[Local Artifacts]'))
+  assert.ok(!artText.includes('[RPA'), 'Artifact summary must not leak RPA keyword into chat history')
+  assert.ok(okJs.body.includes('art.missing_declared'), 'widget.js must read missing_declared from C++ ArtifactScanResult')
+  assert.ok(!okJs.body.includes('/"tag"\\s*:\\s*"[^"]*"/g'), 'widget.js fix-tag-submit must not globally replace tag inside file payloads')
+})
+
+test('Smart Route (rpa-smart): DSH host reuse, read-only recon, NL protocol translation, mechanical exec, circuit breaker & OpenAI-compat', async (t) => {
+  const tmpDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpa-dsh-smart-'))
+  const cleanupFns = []
+
+  t.after(() => {
+    for (const fn of cleanupFns.reverse()) {
+      try { fn() } catch { /* ignore */ }
+    }
+    try { fs.rmSync(tmpDataDir, { recursive: true, force: true }) } catch { /* ignore */ }
+  })
+
+  const deferredInjects = []
+  const routes = new Map()
+  let registeredAdapter = null
+  const smallModelCalls = []
+
+  const mockRoot = {
+    on() { return () => {} },
+    inject(deps, cb) { deferredInjects.push({ deps, cb }); return () => {} },
+    effect(fn) { const c = fn(); if (typeof c === 'function') cleanupFns.push(c); return () => {} },
+    logger: { info() {}, warn() {}, error() {} },
+  }
+
+  apply(mockRoot, { providerId: 'rpa', dataDir: tmpDataDir, pollIntervalMs: 1000 })
+
+  const serviceCtx = {
+    llm: {
+      registerAdapter(_provRoutes, adapter) {
+        registeredAdapter = adapter
+        return () => {}
+      },
+      listProviders() {
+        return [
+          { id: 'rpa', name: 'Reverse Proxy All (RPA)' },
+          { id: 'deepseek-official', name: 'DeepSeek' },
+        ]
+      },
+      async listModels(provider) {
+        if (provider === 'deepseek-official') {
+          return [{ provider: 'deepseek-official', id: 'deepseek-chat-flash', name: 'DeepSeek Flash' }]
+        }
+        return []
+      },
+      async *stream(opts) {
+        smallModelCalls.push({
+          provider: opts.provider,
+          model: opts.model,
+          system: opts.system || '',
+          toolNames: (opts.tools || []).map((x) => x.name),
+          msgCount: (opts.messages || []).length,
+        })
+        const sys = opts.system || ''
+
+        // 1. Connectivity ping
+        if (sys.includes('Reply concisely with OK')) {
+          yield { type: 'text-delta', index: 0, text: 'OK' }
+          yield { type: 'usage', usage: { inputTokens: 5, outputTokens: 2, totalTokens: 7 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+
+        // 2. Read-only recon scout
+        if (sys.includes('READ-ONLY workspace scout')) {
+          const hasToolMsg = (opts.messages || []).some((m) => m.role === 'tool')
+          if (!hasToolMsg) {
+            // Step 1: call read-only tool
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: { type: 'tool-call', id: 'recon_1', name: 'read', arguments: '{"filePath":"src/calc.cpp"}' },
+            }
+            yield { type: 'usage', usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 } }
+            yield { type: 'finish', reason: { kind: 'tool-calls' } }
+            return
+          }
+          // Step 2: recon complete -> escalate to Web Large Model!
+          yield { type: 'text-delta', index: 0, text: 'READY_FOR_BRAIN' }
+          yield { type: 'usage', usage: { inputTokens: 80, outputTokens: 5, totalTokens: 85 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+
+        // 3. Protocol translator (natural language Web Brain reply -> strict ```json calls)
+        if (sys.includes('JSON protocol translator')) {
+          const tagMatch = /Exact required tag:\s*"([^"]+)"/.exec(sys)
+          const tag = tagMatch ? tagMatch[1] : ''
+          const envelope = {
+            tag,
+            calls: [
+              {
+                id: 'c1_1',
+                name: 'write',
+                args: { filePath: 'src/calc.cpp', content: 'int add(int a, int b) { return a + b; }\n' },
+              },
+            ],
+          }
+          yield { type: 'text-delta', index: 0, text: '```json\n' + JSON.stringify(envelope) + '\n```' }
+          yield { type: 'usage', usage: { inputTokens: 120, outputTokens: 60, totalTokens: 180 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+
+        // 4. Mechanical execution loop following Web Brain's approved plan
+        if (sys.includes('mechanical execution relay')) {
+          const lastTool = [...(opts.messages || [])].reverse().find((m) => m.role === 'tool')
+          const lastToolName = lastTool?.source?.toolName || ''
+          if (lastToolName === 'write') {
+            yield {
+              type: 'block-end',
+              index: 0,
+              block: { type: 'tool-call', id: 'exec_2', name: 'run_tests', arguments: '{"filter":"calc"}' },
+            }
+            yield { type: 'usage', usage: { inputTokens: 100, outputTokens: 25, totalTokens: 125 } }
+            yield { type: 'finish', reason: { kind: 'tool-calls' } }
+            return
+          }
+          yield { type: 'text-delta', index: 0, text: 'PLAN_VERIFIED: 已按方案修复 src/calc.cpp 并通过 run_tests。' }
+          yield { type: 'usage', usage: { inputTokens: 110, outputTokens: 30, totalTokens: 140 } }
+          yield { type: 'finish', reason: { kind: 'stop' } }
+          return
+        }
+
+        yield { type: 'text-delta', index: 0, text: 'OK' }
+        yield { type: 'finish', reason: { kind: 'stop' } }
+      },
+    },
+    webServer: {
+      register(route) { routes.set(route.path, route); return () => routes.delete(route.path) },
+      tapIndex() { return () => {} },
+    },
+    get(key) {
+      if (key === 'workspace') return { root: tmpDataDir }
+      return undefined
+    },
+    effect(fn) { const c = fn(); if (typeof c === 'function') cleanupFns.push(c); return () => {} },
+    logger: { info() {}, warn() {}, error() {} },
+  }
+
+  for (const item of deferredInjects) item.cb(serviceCtx)
+
+  // 1. Trust fence guards all smart routes (rejects evil host & Origin: null)
+  assert.equal((await callRoute(routes, '/dsh-rpa/smart-config', 'GET', { host: 'evil.com' })).statusCode, 403)
+  assert.equal((await callRoute(routes, '/dsh-rpa/smart-escalate', 'POST', { origin: 'null' }, {})).statusCode, 403)
+
+  // 2. Host model discovery excludes `rpa` itself (self-recursion impossible)
+  const modRes = await callRoute(routes, '/dsh-rpa/smart-models', 'GET')
+  assert.equal(modRes.statusCode, 200)
+  const discovered = JSON.parse(modRes.body).models
+  assert.equal(discovered.length, 1)
+  assert.equal(discovered[0].provider, 'deepseek-official')
+  assert.equal(discovered[0].id, 'deepseek-chat-flash')
+
+  // 3. API key masking & preservation (raw key NEVER returned in config or dashboard)
+  const saveKeyRes = await callRoute(routes, '/dsh-rpa/smart-config', 'POST', {}, {
+    source: 'openai',
+    openaiBaseUrl: 'http://127.0.0.1:11434/v1',
+    openaiModel: 'qwen2.5-coder:7b',
+    openaiApiKey: 'sk-secret-key-9876543210',
+  })
+  assert.equal(saveKeyRes.statusCode, 200)
+  assert.ok(!saveKeyRes.body.includes('sk-secret-key-9876543210'), 'Raw API key must NEVER be returned to UI')
+  const savedCfg = JSON.parse(saveKeyRes.body).config
+  assert.equal(savedCfg.openaiApiKeySet, true)
+  assert.ok(savedCfg.openaiApiKeyMasked.includes('••••'))
+
+  // Switch back to DSH host source & verify ping test passes
+  await callRoute(routes, '/dsh-rpa/smart-config', 'POST', {}, {
+    source: 'dsh',
+    dshProvider: 'deepseek-official',
+    dshModel: 'deepseek-chat-flash',
+    maxConsecutiveErrors: 2,
+  })
+  const pingRes = await callRoute(routes, '/dsh-rpa/smart-test', 'POST', {}, {})
+  assert.equal(pingRes.statusCode, 200)
+  assert.equal(JSON.parse(pingRes.body).ok, true)
+
+  // 4. Full 3-phase Smart Route flow on `rpa-smart`
+  const tools = [
+    { name: 'read', description: 'Read file', parameters: { type: 'object', required: ['filePath'], properties: { filePath: { type: 'string' } } } },
+    { name: 'write', description: 'Write file', parameters: { type: 'object', required: ['filePath', 'content'], properties: { filePath: { type: 'string' }, content: { type: 'string' } } } },
+    { name: 'run_tests', description: 'Run tests', parameters: { type: 'object', properties: { filter: { type: 'string' } } } },
+  ]
+
+  // Phase 1a: Recon Step 1 -> small model gets ONLY read-only tools and emits `read` with ZERO human turn!
+  const reconChunks = []
+  for await (const ch of registeredAdapter.stream({
+    provider: 'rpa',
+    model: 'rpa-smart',
+    sessionId: 'smart-sess-1',
+    tools,
+    messages: [{ role: 'user', content: [{ type: 'text', text: '修复 src/calc.cpp 的加法 bug 并跑测试' }] }],
+  })) {
+    reconChunks.push(ch)
+  }
+  const reconCall = reconChunks.find((c) => c.type === 'block-end' && c.block.type === 'tool-call')
+  assert.ok(reconCall && reconCall.block.name === 'read', 'Phase 1 must emit read-only recon tool call')
+  assert.equal(reconChunks[reconChunks.length - 1].reason.kind, 'tool-calls')
+  const lastReconReq = smallModelCalls.find((c) => c.system.includes('READ-ONLY workspace scout'))
+  assert.deepEqual(lastReconReq.toolNames, ['read'], 'Recon must strictly strip write/run_tests tools!')
+  assert.equal(JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body).active_turns.length, 0)
+
+  // Phase 1b -> Phase 2: Tool result returns -> small model says READY_FOR_BRAIN -> escalates to Web Large Model!
+  const msgsAfterRead = [
+    { role: 'user', content: [{ type: 'text', text: '修复 src/calc.cpp 的加法 bug 并跑测试' }] },
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'recon_1', name: 'read', arguments: '{"filePath":"src/calc.cpp"}' }] },
+    { role: 'tool', source: { kind: 'tool', callId: 'recon_1', toolName: 'read' }, content: [{ type: 'text', text: 'int add(int a, int b) { return a - b; }' }] },
+  ]
+  const webBrainPromise = (async () => {
+    const out = []
+    for await (const ch of registeredAdapter.stream({
+      provider: 'rpa',
+      model: 'rpa-smart',
+      sessionId: 'smart-sess-1',
+      tools,
+      messages: msgsAfterRead,
+    })) {
+      out.push(ch)
+    }
+    return out
+  })()
+
+  let webTurn = null
+  for (let i = 0; i < 40; i++) {
+    const dash = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+    if (dash.active_turns?.length > 0) {
+      webTurn = dash.active_turns[0]
+      break
+    }
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.ok(webTurn, 'After recon completes, SmartRouter MUST escalate to Web Large Model (never answer on its own)')
+  assert.ok(webTurn.prompt_text.includes('return a - b'), 'Escalated Web AI prompt must include recon file contents')
+
+  // Phase 2: Human pastes NATURAL-LANGUAGE Web Brain plan (zero ```json envelope) -> small model translates & C++ validates!
+  const naturalWebPlan =
+    '我已定位到 bug，是减号写错了。请把以下修复代码写入 `src/calc.cpp`，然后运行 `run_tests` 校验：\n```cpp\nint add(int a, int b) { return a + b; }\n```'
+  const subNat = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: `/api/v1/turns/${webTurn.turn_id}/reply`,
+    body: { raw_text: naturalWebPlan },
+  })
+  assert.equal(subNat.statusCode, 200)
+  const subNatJson = JSON.parse(subNat.body)
+  assert.equal(subNatJson.ok, true)
+  assert.equal(subNatJson.smart_translated, true)
+
+  const webBrainChunks = await webBrainPromise
+  const writeCall = webBrainChunks.find((c) => c.type === 'block-end' && c.block.type === 'tool-call')
+  assert.ok(writeCall && writeCall.block.name === 'write', 'Translated Web AI reply must dispatch write tool call')
+
+  // Phase 3a: Mechanical execution loop automatically runs remaining `run_tests` step from Web Brain's plan!
+  const msgsAfterWrite = [
+    ...msgsAfterRead,
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'c1_1', name: 'write', arguments: writeCall.block.arguments }] },
+    { role: 'tool', source: { kind: 'tool', callId: 'c1_1', toolName: 'write' }, content: [{ type: 'text', text: 'Wrote src/calc.cpp' }] },
+  ]
+  const exec1Chunks = []
+  for await (const ch of registeredAdapter.stream({
+    provider: 'rpa',
+    model: 'rpa-smart',
+    sessionId: 'smart-sess-1',
+    tools,
+    messages: msgsAfterWrite,
+  })) {
+    exec1Chunks.push(ch)
+  }
+  const testCall = exec1Chunks.find((c) => c.type === 'block-end' && c.block.type === 'tool-call')
+  assert.ok(testCall && testCall.block.name === 'run_tests', 'Phase 3 must automatically execute remaining planned run_tests step')
+
+  // Phase 3b: Tests pass -> PLAN_VERIFIED completes cleanly!
+  const msgsAfterTest = [
+    ...msgsAfterWrite,
+    { role: 'assistant', content: [{ type: 'tool-call', id: 'exec_2', name: 'run_tests', arguments: testCall.block.arguments }] },
+    { role: 'tool', source: { kind: 'tool', callId: 'exec_2', toolName: 'run_tests' }, content: [{ type: 'text', text: 'All tests passed (1/1)' }] },
+  ]
+  const exec2Chunks = []
+  for await (const ch of registeredAdapter.stream({
+    provider: 'rpa',
+    model: 'rpa-smart',
+    sessionId: 'smart-sess-1',
+    tools,
+    messages: msgsAfterTest,
+  })) {
+    exec2Chunks.push(ch)
+  }
+  const finalEnd = exec2Chunks.find((c) => c.type === 'block-end' && c.block.type === 'text')
+  assert.ok(finalEnd && finalEnd.block.text.includes('run_tests'))
+  assert.equal(exec2Chunks[exec2Chunks.length - 1].reason.kind, 'stop')
+
+  // 5. OpenAI-compatible local endpoint connectivity check (mock Ollama server)
+  const mockOai = http.createServer((req, res) => {
+    let body = ''
+    req.on('data', (c) => { body += c })
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({
+        choices: [{ message: { role: 'assistant', content: 'OK_OLLAMA' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 4, completion_tokens: 2 },
+      }))
+    })
+  })
+  await new Promise((resolve) => mockOai.listen(0, '127.0.0.1', resolve))
+  cleanupFns.push(() => mockOai.close())
+  const oaiPort = mockOai.address().port
+
+  const oaiTestRes = await callRoute(routes, '/dsh-rpa/smart-test', 'POST', {}, {
+    source: 'openai',
+    openaiBaseUrl: `http://127.0.0.1:${oaiPort}/v1`,
+    openaiModel: 'qwen2.5-coder:7b',
+  })
+  assert.equal(oaiTestRes.statusCode, 200)
+  const oaiJson = JSON.parse(oaiTestRes.body)
+  assert.equal(oaiJson.ok, true)
+  assert.equal(oaiJson.replyPreview, 'OK_OLLAMA')
+
+  // 6. Error circuit-breaker + one-click manual escalation guardrails
+  await callRoute(routes, '/dsh-rpa/smart-config', 'POST', {}, {
+    source: 'dsh',
+    dshProvider: 'deepseek-official',
+    dshModel: 'deepseek-chat-flash',
+    maxConsecutiveErrors: 1,
+  })
+  // Trigger a fresh session where Web Brain gives a plan, then tool fails once -> circuit breaker immediately escalates back to Web Brain!
+  const breakerTurnPromise = (async () => {
+    const out = []
+    for await (const ch of registeredAdapter.stream({
+      provider: 'rpa',
+      model: 'rpa-smart',
+      sessionId: 'smart-breaker-sess',
+      tools,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: '修复编译失败' }] },
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'recon_b', name: 'read', arguments: '{"filePath":"a.cpp"}' }] },
+        { role: 'tool', source: { kind: 'tool', callId: 'recon_b', toolName: 'read' }, content: [{ type: 'text', text: 'broken code' }] },
+      ],
+    })) {
+      out.push(ch)
+    }
+    return out
+  })()
+
+  let bTurn1 = null
+  for (let i = 0; i < 40; i++) {
+    const dash = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+    const hit = (dash.active_turns || []).find((x) => x.prompt_text.includes('broken code'))
+    if (hit) { bTurn1 = hit; break }
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.ok(bTurn1)
+  const bTag1 = `${bTurn1.session_id}/${bTurn1.turn_number}/${bTurn1.request_nonce}`
+  await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: `/api/v1/turns/${bTurn1.turn_id}/reply`,
+    body: { raw_text: '```json\n' + JSON.stringify({ tag: bTag1, calls: [{ id: 'cb_1', name: 'write', args: { filePath: 'a.cpp', content: 'bad();' } }] }) + '\n```' },
+  })
+  await breakerTurnPromise
+
+  // Now tool fails (`isError: true`) -> with maxConsecutiveErrors=1, circuit breaker MUST trip & escalate to Web Brain (NOT call small model)!
+  const callsBeforeBreaker = smallModelCalls.length
+  const breakerEscPromise = (async () => {
+    const out = []
+    for await (const ch of registeredAdapter.stream({
+      provider: 'rpa',
+      model: 'rpa-smart',
+      sessionId: 'smart-breaker-sess',
+      tools,
+      messages: [
+        { role: 'user', content: [{ type: 'text', text: '修复编译失败' }] },
+        { role: 'assistant', content: [{ type: 'tool-call', id: 'cb_1', name: 'write', arguments: '{"filePath":"a.cpp","content":"bad();"}' }] },
+        { role: 'tool', source: { kind: 'tool', callId: 'cb_1', toolName: 'write' }, isError: true, content: [{ type: 'text', text: 'Compile error C2065' }] },
+      ],
+    })) {
+      out.push(ch)
+    }
+    return out
+  })()
+
+  let bTurn2 = null
+  for (let i = 0; i < 40; i++) {
+    const dash = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+    const hit = (dash.active_turns || []).find((x) => x.turn_id !== bTurn1.turn_id && x.prompt_text.includes('C2065'))
+    if (hit) { bTurn2 = hit; break }
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.ok(bTurn2, 'Consecutive error circuit breaker MUST escalate immediately to Web Large Model')
+  assert.equal(smallModelCalls.length, callsBeforeBreaker, 'Circuit breaker must NOT waste a small model call after tripping')
+  // Verify escalation reason appears in dashboard smart snapshot
+  const dashBreaker = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+  assert.ok(dashBreaker.smart.activeSessions.some((s) => s.escalationReason.includes('熔断')))
+  // Cancel cleanly so promise exits
+  await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: `/api/v1/turns/${bTurn2.turn_id}/cancel`,
+    body: { reason: 'test cleanup' },
+  })
+  await breakerEscPromise
 })

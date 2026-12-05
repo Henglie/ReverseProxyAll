@@ -64,6 +64,64 @@ std::string StripMarkdownCodeFence(const std::string& in, std::vector<RepairDiff
     return t;
 }
 
+bool TryCloseMissingObjectBraceInArray(const std::string& in, std::string& out, int& insertedCount) {
+    out.clear();
+    out.reserve(in.size() + 8);
+    insertedCount = 0;
+
+    std::vector<char> stack;
+    bool inStr = false;
+    bool escaped = false;
+    for (size_t i = 0; i < in.size(); ++i) {
+        char c = in[i];
+        if (inStr) {
+            out.push_back(c);
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inStr = false;
+            continue;
+        }
+        if (c == '"') {
+            inStr = true;
+            out.push_back(c);
+            continue;
+        }
+        if (c == '{' || c == '[') {
+            stack.push_back(c);
+            out.push_back(c);
+            continue;
+        }
+        if (c == '}') {
+            if (stack.empty() || stack.back() != '{') return false;
+            stack.pop_back();
+            out.push_back(c);
+            continue;
+        }
+        if (c == ']') {
+            if (stack.size() >= 2 && stack.back() == '{' && stack[stack.size() - 2] == '[') {
+                out.push_back('}');
+                stack.pop_back();
+                ++insertedCount;
+            }
+            if (stack.empty() || stack.back() != '[') return false;
+            stack.pop_back();
+            out.push_back(c);
+            continue;
+        }
+        if (c == ',' && stack.size() >= 2 && stack.back() == '{' && stack[stack.size() - 2] == '[') {
+            size_t nx = i + 1;
+            while (nx < in.size() && std::isspace(static_cast<unsigned char>(in[nx]))) ++nx;
+            if (nx < in.size() && in[nx] == '{') {
+                out.push_back('}');
+                stack.pop_back();
+                ++insertedCount;
+            }
+        }
+        out.push_back(c);
+    }
+    return !inStr && stack.empty() && insertedCount > 0;
+}
+
 std::string RepairJsonSyntaxDeterministic(const std::string& in, std::vector<RepairDiff>& repairs) {
     std::string cur = StripMarkdownCodeFence(in, repairs);
 
@@ -190,6 +248,14 @@ std::string RepairJsonSyntaxDeterministic(const std::string& in, std::vector<Rep
     if (fixedRawCtrl) repairs.push_back({"escape_raw_controls_in_string", "Escaped literal newline/tab inside JSON string"});
     if (fixedBadEsc) repairs.push_back({"escape_invalid_backslashes", "Normalized invalid backslash escape inside JSON string"});
 
+    std::string braceClosed;
+    int closedCount = 0;
+    if (TryCloseMissingObjectBraceInArray(fixedStrs, braceClosed, closedCount)) {
+        fixedStrs = std::move(braceClosed);
+        repairs.push_back({"close_missing_object_brace_in_array",
+                           "Closed " + std::to_string(closedCount) + " unclosed object element brace(s) inside array"});
+    }
+
     return Trim(fixedStrs);
 }
 
@@ -306,7 +372,7 @@ std::vector<std::string> ExtractLegacyFencedBlocks(const std::string& text, bool
 }
 
 // JSON-string-aware balanced `{ ... }` scanner starting at `openBracePos`.
-// Returns npos if unclosed; ignores braces and ``` inside quoted JSON strings.
+// Returns npos if unclosed; ignores braces, comments, and ``` inside quoted JSON strings.
 size_t FindBalancedJsonObjectEnd(const std::string& text, size_t openBracePos) {
     if (openBracePos >= text.size() || text[openBracePos] != '{') return std::string::npos;
     int depth = 0;
@@ -321,6 +387,10 @@ size_t FindBalancedJsonObjectEnd(const std::string& text, size_t openBracePos) {
             continue;
         }
         if (c == '"') { inStr = true; continue; }
+        if (c == '/' && j + 1 < text.size() && text[j + 1] == '/') {
+            while (j < text.size() && text[j] != '\n') ++j;
+            continue;
+        }
         if (c == '{') ++depth;
         else if (c == '}') {
             --depth;
@@ -330,12 +400,52 @@ size_t FindBalancedJsonObjectEnd(const std::string& text, size_t openBracePos) {
     return std::string::npos;
 }
 
+// Checks whether an unbalanced `{...` starting inside a ```json fence actually reached a real
+// closing ``` fence OUTSIDE any JSON string literal (distinguishing dropped '}' syntax bugs from
+// genuine mid-stream truncation). Returns true if a clean outside-string closing fence was found.
+bool InspectClosedFenceBraceBalance(const std::string& text,
+                                    size_t openBracePos,
+                                    size_t& closeFencePosOut,
+                                    int& missingBracesOut) {
+    closeFencePosOut = std::string::npos;
+    missingBracesOut = 0;
+    if (openBracePos >= text.size() || text[openBracePos] != '{') return false;
+    int depth = 0;
+    bool inStr = false;
+    bool escaped = false;
+    for (size_t j = openBracePos; j < text.size(); ++j) {
+        char c = text[j];
+        if (inStr) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') inStr = false;
+            continue;
+        }
+        if (c == '"') { inStr = true; continue; }
+        if (c == '/' && j + 1 < text.size() && text[j + 1] == '/') {
+            while (j < text.size() && text[j] != '\n') ++j;
+            continue;
+        }
+        if (c == '`' && j + 2 < text.size() && text[j + 1] == '`' && text[j + 2] == '`') {
+            closeFencePosOut = j;
+            missingBracesOut = depth;
+            return true;
+        }
+        if (c == '{') ++depth;
+        else if (c == '}') --depth;
+    }
+    return false;
+}
+
 // Extracts standard ```json ... ``` (or ``` ... ```) blocks that look like control payloads.
 // Uses JSON-string-aware brace balancing so nested ```python ... ``` inside a `"done"` or `"content"`
 // string NEVER prematurely truncates the JSON object!
-std::vector<std::string> ExtractMarkdownJsonBlocks(const std::string& text, bool& hasUnclosedControlBlock) {
+std::vector<std::string> ExtractMarkdownJsonBlocks(const std::string& text,
+                                                   bool& hasUnclosedControlBlock,
+                                                   std::string& unbalancedBraceHint) {
     std::vector<std::string> blocks;
     hasUnclosedControlBlock = false;
+    unbalancedBraceHint.clear();
     size_t pos = 0;
     while (pos < text.size()) {
         size_t s = text.find("```", pos);
@@ -368,7 +478,32 @@ std::vector<std::string> ExtractMarkdownJsonBlocks(const std::string& text, bool
                 pos = closeFence + 3;
                 continue;
             }
-            // Brace was never closed inside this ```json fence!
+            // Brace was unbalanced inside this ```json fence. Distinguish a closed fence with
+            // missing '}' (common small-model mistake after long args.content) from genuine truncation!
+            size_t closeFence = std::string::npos;
+            int missingBraces = 0;
+            if (InspectClosedFenceBraceBalance(text, bodyStart, closeFence, missingBraces)) {
+                std::string closedBody = Trim(text.substr(bodyStart, closeFence - bodyStart));
+                if (IsControlEnvelopeJsonCandidate(closedBody)) {
+                    std::string probe;
+                    int inserted = 0;
+                    if (missingBraces > 0 && TryCloseMissingObjectBraceInArray(closedBody, probe, inserted)) {
+                        blocks.push_back(std::move(closedBody));
+                        pos = closeFence + 3;
+                        continue;
+                    }
+                    if (missingBraces > 0) {
+                        unbalancedBraceHint = "JSON inside ```json block is missing "
+                                              + std::to_string(missingBraces)
+                                              + " closing '}' (check that each call's \"args\":{...} AND the call object itself are closed with '}}' before ']' or ',{\"id\":').";
+                    } else {
+                        unbalancedBraceHint = "JSON inside ```json block has unbalanced '{' / '}' braces.";
+                    }
+                    return {};
+                }
+                pos = closeFence + 3;
+                continue;
+            }
             std::string tail = text.substr(bodyStart);
             if (IsControlEnvelopeJsonCandidate(tail)) {
                 hasUnclosedControlBlock = true;
@@ -538,6 +673,7 @@ std::string ComputeToolManifestVersion(const std::vector<HostToolDef>& tools) {
 std::string BuildValidationRetryPrompt(const TurnExpectation& expected,
                                        const std::string& /*errorCode*/,
                                        const std::vector<std::string>& errors) {
+    const bool zh = (expected.language != "en");
     std::string tag = expected.sessionId + "/" + std::to_string(expected.turnNumber) + "/" + expected.requestNonce;
     std::string sampleTool = expected.tools.empty() ? "read" : expected.tools[0].name;
     static const std::vector<std::string> kPreferred = {"read", "read_file", "glob", "ls", "pwsh", "bash", "grep"};
@@ -549,15 +685,27 @@ std::string BuildValidationRetryPrompt(const TurnExpectation& expected,
         if (found) break;
     }
     std::ostringstream oss;
-    oss << "上次输出的格式校验未通过，尚未执行。请修正后**仅输出一个合法的 ```json 代码块**（保持 tag 一致）：\n";
-    for (const auto& e : errors) {
-        oss << "- " << e << "\n";
+    if (zh) {
+        oss << "上次输出的格式校验未通过，所有操作均未执行。请修正后完整重新输出要执行的操作，**仅输出一个合法的 ```json 代码块**（保持 tag 一致）：\n";
+        for (const auto& e : errors) {
+            oss << "- " << e << "\n";
+        }
+        oss << "\n调操作示例：\n```json\n"
+            << "{\"tag\":\"" << tag << "\",\"calls\":[{\"id\":\"c" << expected.turnNumber << "_1\",\"name\":\"" << sampleTool << "\",\"args\":{}}]}\n"
+            << "```\n已完成示例：\n```json\n"
+            << "{\"tag\":\"" << tag << "\",\"done\":\"最终回复内容\"}\n"
+            << "```\n";
+    } else {
+        oss << "The previous output failed format validation and NONE of its actions were executed. Fix the issues below, re-output the full action(s) you intend to run, and reply with **ONLY ONE valid ```json code block** (keep the exact tag):\n";
+        for (const auto& e : errors) {
+            oss << "- " << e << "\n";
+        }
+        oss << "\nAction call example:\n```json\n"
+            << "{\"tag\":\"" << tag << "\",\"calls\":[{\"id\":\"c" << expected.turnNumber << "_1\",\"name\":\"" << sampleTool << "\",\"args\":{}}]}\n"
+            << "```\nFinished example:\n```json\n"
+            << "{\"tag\":\"" << tag << "\",\"done\":\"Your final answer\"}\n"
+            << "```\n";
     }
-    oss << "\n调操作示例：\n```json\n"
-        << "{\"tag\":\"" << tag << "\",\"calls\":[{\"id\":\"c" << expected.turnNumber << "_1\",\"name\":\"" << sampleTool << "\",\"args\":{}}]}\n"
-        << "```\n已完成示例：\n```json\n"
-        << "{\"tag\":\"" << tag << "\",\"done\":\"最终回复内容\"}\n"
-        << "```\n";
     return oss.str();
 }
 
@@ -590,9 +738,13 @@ ParseValidationResult ParseAndValidateRpaResponse(const std::string& rawResponse
 
     if (blocks.empty()) {
         bool unclosedMd = false;
-        blocks = ExtractMarkdownJsonBlocks(cleaned, unclosedMd);
+        std::string unbalancedHint;
+        blocks = ExtractMarkdownJsonBlocks(cleaned, unclosedMd, unbalancedHint);
         if (unclosedMd) {
             return fail("INCOMPLETE_PROTOCOL_BLOCK", "Unclosed json code block containing action call; refusing partial output.");
+        }
+        if (!unbalancedHint.empty()) {
+            return fail("INVALID_JSON", unbalancedHint);
         }
     }
 
@@ -835,11 +987,40 @@ ParseValidationResult ParseAndValidateRpaResponse(const std::string& rawResponse
                 res.validationErrors.push_back(prefix + ".name: unregistered tool '" + cname + "'");
                 continue;
             }
+            const HostToolDef* toolDef = tit->second;
+            Json synthesizedArgs;
+            if (!args) {
+                // Deterministic Level-1 repair: if a compact model flattened schema-declared
+                // tool parameters onto the call object itself (omitting the "args" wrapper),
+                // hoist them ONLY when ALL extra keys beyond id/name exist in schema.properties.
+                const Json* schemaProps = toolDef->parametersSchema.get("properties");
+                if (schemaProps && schemaProps->isObject()) {
+                    Json flat = Json::MakeObject();
+                    bool allKnown = true;
+                    size_t hoisted = 0;
+                    for (const auto& kv : cj.asObject()) {
+                        if (kv.first == "id" || kv.first == "name") continue;
+                        if (schemaProps->has(kv.first)) {
+                            flat[kv.first] = kv.second;
+                            ++hoisted;
+                        } else {
+                            allKnown = false;
+                            break;
+                        }
+                    }
+                    if (allKnown && hoisted > 0) {
+                        synthesizedArgs = std::move(flat);
+                        args = &synthesizedArgs;
+                        res.repairs.push_back(
+                            {"wrap_flat_call_args",
+                             "Wrapped flattened schema-declared parameters into args for " + prefix + " (" + toolDef->name + ")"});
+                    }
+                }
+            }
             if (!args || !args->isObject()) {
                 res.validationErrors.push_back(prefix + ".args: must be a JSON object");
                 continue;
             }
-            const HostToolDef* toolDef = tit->second;
             std::vector<std::string> argErrors;
             ValidateJsonAgainstSchema(*args, toolDef->parametersSchema, prefix + ".args", argErrors);
             if (!argErrors.empty()) {

@@ -36,6 +36,15 @@ bool CanReadFileExclusiveSafe(const std::filesystem::path& p) {
     return ifs.is_open() && ifs.good();
 }
 
+bool IsStrictlyInsideDir(const std::filesystem::path& canonBase, const std::filesystem::path& canonTarget) {
+    std::string baseStr = canonBase.generic_u8string();
+    std::string targetStr = canonTarget.generic_u8string();
+    while (baseStr.size() > 1 && baseStr.back() == '/') baseStr.pop_back();
+    if (targetStr.size() <= baseStr.size()) return false;
+    if (targetStr.compare(0, baseStr.size(), baseStr) != 0) return false;
+    return baseStr.back() == '/' || targetStr[baseStr.size()] == '/';
+}
+
 }  // namespace
 
 Json VerifiedArtifact::toJson() const {
@@ -145,9 +154,7 @@ bool ResponseImporter::MaterializeInlineFiles(const std::filesystem::path& artif
             return false;
         }
         auto target = std::filesystem::weakly_canonical(canonBase / std::filesystem::u8path(normPath), ec);
-        auto baseStr = canonBase.generic_u8string();
-        auto targetStr = target.generic_u8string();
-        if (ec || targetStr.size() <= baseStr.size() || targetStr.compare(0, baseStr.size(), baseStr) != 0) {
+        if (ec || !IsStrictlyInsideDir(canonBase, target)) {
             if (err) *err = "inline_file target escapes isolated artifacts directory";
             return false;
         }
@@ -267,9 +274,7 @@ ArtifactScanResult ResponseImporter::ScanAndValidateArtifacts(
                                    const std::string& expectedSha256,
                                    bool isDeclared) -> bool {
         auto fullPath = std::filesystem::weakly_canonical(canonBase / std::filesystem::u8path(normRelPath), ec);
-        auto baseStr = canonBase.generic_u8string();
-        auto fullStr = fullPath.generic_u8string();
-        if (ec || fullStr.size() <= baseStr.size() || fullStr.compare(0, baseStr.size(), baseStr) != 0) {
+        if (ec || !IsStrictlyInsideDir(canonBase, fullPath)) {
             res.hasSecurityError = true;
             res.errorCode = "ARTIFACT_PATH_ESCAPE";
             res.errorMessage = "artifact path escapes isolated turn directory: " + normRelPath;

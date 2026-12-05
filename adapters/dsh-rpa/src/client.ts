@@ -231,7 +231,26 @@ export class RpaLocalClient {
     }
 
     if (this.nativeBridge) {
-      const rawJson = await this.nativeBridge.pollTurnAsync(turnId, clamped)
+      let rawJson: string
+      const pollPromise = this.nativeBridge.pollTurnAsync(turnId, clamped)
+      if (signal) {
+        let onAbort: (() => void) | undefined
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+          onAbort = () => reject(new RpaClientError('Request aborted by host signal', 'ABORTED'))
+          if (signal.aborted) {
+            onAbort()
+          } else {
+            signal.addEventListener('abort', onAbort, { once: true })
+          }
+        })
+        try {
+          rawJson = await Promise.race([pollPromise, abortPromise])
+        } finally {
+          if (onAbort) signal.removeEventListener('abort', onAbort)
+        }
+      } else {
+        rawJson = await pollPromise
+      }
       let parsed: { ok?: boolean; turn?: RpaTurnPayload; error_code?: string; error?: string }
       try {
         parsed = JSON.parse(rawJson) as typeof parsed

@@ -308,9 +308,15 @@ void RelayEngine::notifyAll() {
 CheckpointSummary RelayEngine::buildLocalCheckpoint(const SessionRecord& session, const HostTurnRequest& req) {
     CheckpointSummary cp;
     // Derive strictly from local authoritative message/turn log, never model guesses.
+    auto safeUtf8Prefix = [](const std::string& s, size_t maxBytes) -> std::string {
+        if (s.size() <= maxBytes) return s;
+        size_t len = maxBytes;
+        while (len > 0 && (static_cast<unsigned char>(s[len]) & 0xC0) == 0x80) --len;
+        return s.substr(0, len);
+    };
     for (const auto& m : req.messages) {
         if (m.role == "user" && !m.content.empty()) {
-            cp.originalGoal = m.content.size() > 600 ? (m.content.substr(0, 597) + "...") : m.content;
+            cp.originalGoal = m.content.size() > 600 ? (safeUtf8Prefix(m.content, 597) + "...") : m.content;
             break;
         }
     }
@@ -568,6 +574,30 @@ bool RelayEngine::cancelTurn(const std::string& turnId, const std::string& reaso
         t.errorMessage = reason.empty() ? "Cancelled by user or host" : reason;
         t.updatedAt = CurrentIso8601Utc();
         ok = store_.upsertTurn(t);
+        if (ok && !t.committed) {
+            if (auto sessOpt = store_.getSession(t.sessionId); sessOpt.has_value()) {
+                auto sess = *sessOpt;
+                if (t.syncMode == ContextSyncMode::Full) {
+                    sess.contextMode = ContextSyncMode::Full;
+                    sess.sentMessageCount = 0;
+                } else {
+                    if (t.syncMode == ContextSyncMode::Checkpoint) {
+                        sess.contextMode = ContextSyncMode::Checkpoint;
+                    }
+                    int restoredCount = 0;
+                    for (const auto& prev : store_.listSessionTurns(t.sessionId)) {
+                        if (prev.turnId != t.turnId && prev.committed && prev.requestJson.isObject()) {
+                            if (const Json* msgs = prev.requestJson.get("messages"); msgs && msgs->isArray()) {
+                                restoredCount = static_cast<int>(msgs->asArray().size());
+                            }
+                        }
+                    }
+                    sess.sentMessageCount = restoredCount;
+                }
+                sess.updatedAt = t.updatedAt;
+                store_.upsertSession(sess);
+            }
+        }
         Json det = Json::MakeObject();
         det["reason"] = t.errorMessage;
         store_.appendAuditLog(t.sessionId, t.turnId, "TURN_CANCELLED", det);
@@ -603,6 +633,7 @@ TurnExpectation RelayEngine::buildTurnExpectation(const TurnRecord& turn) {
     exp.requestNonce = turn.requestNonce;
     exp.toolManifestVersion = turn.toolManifestVersion;
     exp.committedCallIds = store_.getSessionCommittedCallIds(turn.sessionId);
+    exp.language = store_.getSetting("language", "zh");
 
     HostTurnRequest req;
     if (HostTurnRequest::FromJson(turn.requestJson, req)) {

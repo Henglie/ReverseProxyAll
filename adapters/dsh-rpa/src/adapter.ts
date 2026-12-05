@@ -8,12 +8,14 @@ import type {
   StreamChunk,
 } from './dsh-types.js'
 import { RpaClientError, RpaLocalClient, type RpaEndpointConfig } from './client.js'
+import type { SmartRouter } from './smart-router.js'
 import { rpaTurnToDshChunks, serializeDshOptionsToRpaRequest } from './translate.js'
 
 export interface RpaAdapterOptions extends RpaEndpointConfig {
   providerId?: string
   providerName?: string
   client?: RpaLocalClient
+  smartRouter?: SmartRouter | null
   resolveWorkspaceRoot?: () => string
 }
 
@@ -32,6 +34,11 @@ const DEFAULT_FALLBACK_MODELS: Array<{ id: string; name: string; description: st
     id: 'rpa-zip',
     name: '反代一切-ZIP打包',
     description: '反代一切 · 无压缩 ZIP Store 整包上传模式',
+  },
+  {
+    id: 'rpa-smart',
+    name: '反代一切-智能路由',
+    description: '反代一切 · 智能路由模式（小模型负责只读侦察、协议转译与指令落地，核心决策交网页端大模型）',
   },
 ]
 
@@ -57,6 +64,7 @@ function normalizeModelId(model: string): string {
  */
 export class RpaLlmAdapter {
   private readonly client: RpaLocalClient
+  private readonly smartRouter: SmartRouter | null
   private readonly providerId: string
   private readonly providerName: string
   private readonly pollIntervalMs: number
@@ -64,6 +72,7 @@ export class RpaLlmAdapter {
 
   constructor(opts: RpaAdapterOptions = {}) {
     this.client = opts.client ?? new RpaLocalClient(opts)
+    this.smartRouter = opts.smartRouter ?? null
     this.providerId = opts.providerId || 'rpa'
     this.providerName = opts.providerName || 'Reverse Proxy All (RPA)'
     this.pollIntervalMs = Math.max(500, Math.min(25000, opts.pollIntervalMs ?? 20000))
@@ -72,6 +81,10 @@ export class RpaLlmAdapter {
 
   getClient(): RpaLocalClient {
     return this.client
+  }
+
+  getSmartRouter(): SmartRouter | null {
+    return this.smartRouter
   }
 
   providerInfo(provider: string): LlmProviderInfo {
@@ -232,6 +245,12 @@ export class RpaLlmAdapter {
       yield { type: 'block-end', index: 0, block: { type: 'text', text: localTitle } }
       yield { type: 'usage', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }
       yield { type: 'finish', reason: { kind: 'stop' } }
+      return
+    }
+
+    // Delegate `rpa-smart` (反代一切-智能路由) to SmartRouter while keeping classic 3 modes 100% pure manual.
+    if (normalizeModelId(options.model) === 'rpa-smart' && this.smartRouter) {
+      yield* this.smartRouter.streamSmart(options, this.resolveWorkspaceRoot(), this.pollIntervalMs)
       return
     }
 

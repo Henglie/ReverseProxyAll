@@ -177,7 +177,7 @@ void SetPropInt(napi_env env, napi_value obj, const char* key, int32_t n) {
     gNapi.set_named_property(env, obj, key, v);
 }
 
-std::string UrlDecode(const std::string& in) {
+std::string UrlDecode(const std::string& in, bool plusAsSpace = true) {
     std::string out;
     out.reserve(in.size());
     for (size_t i = 0; i < in.size(); ++i) {
@@ -192,7 +192,7 @@ std::string UrlDecode(const std::string& in) {
                          : (std::tolower(static_cast<unsigned char>(in[i + 2])) - 'a' + 10);
             out.push_back(static_cast<char>((hi << 4) | lo));
             i += 2;
-        } else if (in[i] == '+') {
+        } else if (plusAsSpace && in[i] == '+') {
             out.push_back(' ');
         } else {
             out.push_back(in[i]);
@@ -206,10 +206,10 @@ void ParsePathAndQuery(const std::string& rawPath,
                        std::map<std::string, std::string>& outQuery) {
     auto qpos = rawPath.find('?');
     if (qpos == std::string::npos) {
-        outPath = rawPath;
+        outPath = UrlDecode(rawPath, false);
         return;
     }
-    outPath = rawPath.substr(0, qpos);
+    outPath = UrlDecode(rawPath.substr(0, qpos), false);
     std::string qs = rawPath.substr(qpos + 1);
     size_t start = 0;
     while (start < qs.size()) {
@@ -218,9 +218,9 @@ void ParsePathAndQuery(const std::string& rawPath,
         if (!pair.empty()) {
             size_t eq = pair.find('=');
             if (eq == std::string::npos) {
-                outQuery[UrlDecode(pair)] = "";
+                outQuery[UrlDecode(pair, true)] = "";
             } else {
-                outQuery[UrlDecode(pair.substr(0, eq))] = UrlDecode(pair.substr(eq + 1));
+                outQuery[UrlDecode(pair.substr(0, eq), true)] = UrlDecode(pair.substr(eq + 1), true);
             }
         }
         if (amp == std::string::npos) break;

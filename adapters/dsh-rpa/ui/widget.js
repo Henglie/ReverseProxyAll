@@ -35,12 +35,13 @@
       appSub: '内嵌式网页 AI 中继插件',
       fabIdle: 'RPA',
       fabWaiting: 'RPA 待回复',
-      tabRelay: '中继台',
+      tabRelay: '中继',
+      tabSmart: '智能',
       tabProfiles: '配置',
       tabSessions: '记录',
       tabSettings: '外观',
       noActiveTitle: '当前没有等待回复的轮次',
-      noActiveDesc: '在 DSH 对话框选择「反代一切-仅文本 / 多文件 / ZIP打包」发起任务，待发送提示词会自动出现在这里。',
+      noActiveDesc: '在 DSH 对话框选择「反代一切-仅文本 / 多文件 / ZIP打包 / 智能路由」发起任务，待发送提示词会自动出现在这里。',
       statusWaiting: '等待粘贴回复',
       statusExport: '待确认导出',
       statusRepair: '格式待修正',
@@ -65,6 +66,7 @@
       fixTagSubmit: '更新为本轮 tag 并提交',
       copyRetry: '复制纠错提示词',
       artifactsTitle: '等待产物文件',
+      incompleteDownloads: '检测到尚未下载完成的文件：',
       rescan: '重新扫描',
       profilesTitle: '网页 AI 模型配置',
       useProfile: '用于当前会话',
@@ -89,6 +91,41 @@
       copied: '已复制到剪贴板',
       copyFailed: '复制失败',
       submitted: '校验通过，已回传 DSH 继续执行',
+      submittedRepaired: '校验通过（自动修复 {n} 处格式），已回传 DSH 继续执行',
+      submittedSmartTranslated: '小模型已无损转译网页方案并回传 DSH',
+      smartTitle: '智能路由（rpa-smart）',
+      smartPrinciple: '网页端大模型是唯一大脑；小模型绝不接管智能决策，仅负责只读侦察、协议转译与按网页方案落地执行。',
+      smartSource: '小模型接入来源',
+      smartSourceDsh: '复用 DSH 宿主模型',
+      smartSourceOpenai: 'OpenAI 兼容接口',
+      smartDshModel: '选择宿主模型',
+      smartDshAuto: '自动选择首个可用宿主小模型',
+      smartRefreshModels: '刷新宿主模型',
+      smartBaseUrl: '接口地址 (Base URL)',
+      smartOaiModel: '模型名称 (Model ID)',
+      smartApiKey: 'API Key（本地 Ollama 可留空）',
+      smartApiKeySaved: '已安全保存在本机：',
+      smartClearKey: '清除 Key',
+      smartScopesTitle: '小模型接管范围',
+      smartScopeRecon: '只读侦察：自动 ls / grep / read 收集代码上下文后再交网页大模型',
+      smartScopeTranslate: '协议转译与日志压缩：网页自然语言或畸形输出无损转 calls，并压缩超长日志',
+      smartScopeExec: '机械落地循环：按网页大模型方案自动执行编辑与编译测试，连错自动升级',
+      smartLimitsTitle: '安全步数与熔断护栏',
+      smartMaxRecon: '最多侦察步数',
+      smartMaxExec: '最多执行步数',
+      smartMaxErr: '连错熔断次数',
+      smartSave: '保存路由配置',
+      smartTest: '测试连通性',
+      smartTesting: '测试中…',
+      smartSaved: '智能路由配置已保存',
+      smartEscalate: '立即转交网页大模型',
+      smartEscalated: '已中断小模型并转交网页大模型',
+      smartStatusReady: '小模型就绪',
+      smartStatusOffline: '未就绪（自动回退纯人工）',
+      smartPhaseRecon: '只读侦察中',
+      smartPhaseExec: '方案落地执行中',
+      smartPhaseTranslate: '协议转译中',
+      smartPhaseWaiting: '已转交网页大模型',
       cancelled: '已取消当前轮次等待',
       switchedMode: '已切换同步模式',
       switchedNewChat: '已切换新网页对话（Full 模式）',
@@ -106,11 +143,12 @@
       fabIdle: 'RPA',
       fabWaiting: 'RPA Waiting',
       tabRelay: 'Relay',
+      tabSmart: 'Smart',
       tabProfiles: 'Profiles',
       tabSessions: 'History',
       tabSettings: 'Look',
       noActiveTitle: 'No active turn waiting for reply',
-      noActiveDesc: 'Select rpa / rpa-text (反代一切-仅文本) in DSH and send a prompt; generated relay prompts will appear here automatically.',
+      noActiveDesc: 'Select rpa-text / rpa-files / rpa-zip / rpa-smart in DSH and send a prompt; generated relay prompts will appear here automatically.',
       statusWaiting: 'Waiting Reply',
       statusExport: 'Confirm Export',
       statusRepair: 'Needs Repair',
@@ -135,6 +173,7 @@
       fixTagSubmit: 'Fix Tag to Current Turn & Submit',
       copyRetry: 'Copy Retry Prompt',
       artifactsTitle: 'Waiting for Declared Artifacts',
+      incompleteDownloads: 'Incomplete downloads detected:',
       rescan: 'Rescan',
       profilesTitle: 'Web AI Profiles',
       useProfile: 'Use in Session',
@@ -159,6 +198,41 @@
       copied: 'Copied to clipboard',
       copyFailed: 'Copy failed',
       submitted: 'Validated and handed back to DSH',
+      submittedRepaired: 'Validated (auto-repaired {n} syntax issue(s)) and handed back to DSH',
+      submittedSmartTranslated: 'Small model translated Web AI plan and sent to DSH',
+      smartTitle: 'Smart Route (rpa-smart)',
+      smartPrinciple: 'The Web Large Model stays the sole intelligent brain; the small model only handles read-only recon, protocol translation, and mechanical execution of approved plans.',
+      smartSource: 'Small Model Backend',
+      smartSourceDsh: 'Reuse DSH Host Model',
+      smartSourceOpenai: 'OpenAI-Compatible API',
+      smartDshModel: 'DSH Host Model',
+      smartDshAuto: 'Auto-pick first available host model',
+      smartRefreshModels: 'Refresh Models',
+      smartBaseUrl: 'Base URL',
+      smartOaiModel: 'Model ID',
+      smartApiKey: 'API Key (optional for local Ollama)',
+      smartApiKeySaved: 'Saved locally: ',
+      smartClearKey: 'Clear Key',
+      smartScopesTitle: 'Small Model Handoff Scopes',
+      smartScopeRecon: 'Read-only recon: auto ls / grep / read before escalating context to Web AI',
+      smartScopeTranslate: 'Protocol translation & log compression: convert natural/broken web plans into strict calls & trim huge logs',
+      smartScopeExec: 'Mechanical execution loop: carry out Web AI plan (write/build/test) with error circuit breaker',
+      smartLimitsTitle: 'Step & Circuit-Breaker Guardrails',
+      smartMaxRecon: 'Max Recon Steps',
+      smartMaxExec: 'Max Exec Steps',
+      smartMaxErr: 'Error Escalation',
+      smartSave: 'Save Smart Config',
+      smartTest: 'Test Connection',
+      smartTesting: 'Testing…',
+      smartSaved: 'Smart route config saved',
+      smartEscalate: 'Escalate to Web AI Now',
+      smartEscalated: 'Interrupted small model; escalating to Web AI',
+      smartStatusReady: 'Small Model Ready',
+      smartStatusOffline: 'Not Ready (Fallback Manual)',
+      smartPhaseRecon: 'Read-Only Recon',
+      smartPhaseExec: 'Executing Plan',
+      smartPhaseTranslate: 'Translating Reply',
+      smartPhaseWaiting: 'Waiting Web AI',
       cancelled: 'Turn wait cancelled',
       switchedMode: 'Sync mode updated',
       switchedNewChat: 'Switched to new web chat (Full)',
@@ -188,6 +262,10 @@
     themeSeed: '#3f51b5',
     submitting: false,
     auditLogs: [],
+    smartConfig: null,
+    smartModels: [],
+    smartTestResult: null,
+    smartTesting: false,
   };
 
   function t(key) {
@@ -271,6 +349,25 @@
     const resp = await fetch('/dsh-rpa/dashboard.json', { cache: 'no-store' });
     if (!resp.ok) return null;
     return resp.json();
+  }
+
+  async function loadSmartConfigAndModels() {
+    try {
+      const [cfgResp, modResp] = await Promise.all([
+        fetch('/dsh-rpa/smart-config', { cache: 'no-store' }),
+        fetch('/dsh-rpa/smart-models', { cache: 'no-store' }),
+      ]);
+      if (cfgResp.ok) {
+        const d = await cfgResp.json();
+        if (d && d.config) state.smartConfig = d.config;
+      }
+      if (modResp.ok) {
+        const m = await modResp.json();
+        if (m && Array.isArray(m.models)) state.smartModels = m.models;
+      }
+    } catch {
+      // ignore transient errors
+    }
   }
 
   async function copyText(text) {
@@ -369,9 +466,18 @@
     return '<span class="rpa-chip rpa-chip-primary">' + esc(t('statusWaiting')) + '</span>';
   }
 
+  function getRunningSmartSession() {
+    const smart = state.dashboard && state.dashboard.smart;
+    if (!smart || !Array.isArray(smart.activeSessions)) return null;
+    return smart.activeSessions.find(
+      (s) => s.phase === 'RECON_RUNNING' || s.phase === 'EXEC_FOLLOWING_PLAN' || s.phase === 'TRANSLATING_REPLY'
+    ) || null;
+  }
+
   function renderFab() {
     const fab = $('rpa-fab');
     const active = getActiveTurns();
+    const runningSmart = getRunningSmartSession();
     if (active.length > 0) {
       fab.classList.add('has-active');
       fab.innerHTML =
@@ -379,6 +485,17 @@
         icon('swap_horiz', 18) +
         '<span>' + esc(t('fabWaiting')) + '</span>' +
         '<span class="rpa-fab-badge">' + active.length + '</span>';
+    } else if (runningSmart) {
+      fab.classList.add('has-active');
+      const label = runningSmart.phase === 'RECON_RUNNING'
+        ? t('smartPhaseRecon') + ' ' + runningSmart.reconSteps + '/' + runningSmart.maxReconSteps
+        : runningSmart.phase === 'TRANSLATING_REPLY'
+          ? t('smartPhaseTranslate')
+          : t('smartPhaseExec') + ' ' + runningSmart.execSteps + '/' + runningSmart.maxExecSteps;
+      fab.innerHTML =
+        '<span class="rpa-fab-pulse"></span>' +
+        icon('sync', 17) +
+        '<span>' + esc(label) + '</span>';
     } else {
       fab.classList.remove('has-active');
       fab.innerHTML = icon('swap_horiz', 18) + '<span>' + esc(t('fabIdle')) + '</span>';
@@ -390,21 +507,63 @@
     $('rpa-sub').textContent = t('appSub');
     const tabs = [
       { id: 'relay', icon: 'swap_horiz', label: t('tabRelay') },
+      { id: 'smart', icon: 'sync', label: t('tabSmart') },
       { id: 'profiles', icon: 'tune', label: t('tabProfiles') },
       { id: 'sessions', icon: 'history', label: t('tabSessions') },
       { id: 'settings', icon: 'palette', label: t('tabSettings') },
     ];
     $('rpa-tabs').innerHTML = tabs.map((tb) =>
       '<button class="rpa-tab' + (state.tab === tb.id ? ' active' : '') + '" data-tab="' + tb.id + '" type="button">' +
-        icon(tb.icon, 16) + '<span>' + esc(tb.label) + '</span></button>'
+        icon(tb.icon, 15) + '<span>' + esc(tb.label) + '</span></button>'
     ).join('');
+  }
+
+  function renderSmartLiveBanner(turn) {
+    const smart = state.dashboard && state.dashboard.smart;
+    if (!smart || !Array.isArray(smart.activeSessions)) return '';
+    const running = getRunningSmartSession();
+    if (running) {
+      const phaseLabel = running.phase === 'RECON_RUNNING'
+        ? t('smartPhaseRecon') + ' (' + running.reconSteps + '/' + running.maxReconSteps + ')'
+        : running.phase === 'TRANSLATING_REPLY'
+          ? t('smartPhaseTranslate')
+          : t('smartPhaseExec') + ' (' + running.execSteps + '/' + running.maxExecSteps + ')';
+      return (
+        '<div class="rpa-card rpa-card-tonal">' +
+          '<div class="rpa-row-between">' +
+            '<div class="rpa-section-title" style="color:inherit">' + icon('sync', 16) + '<span>' + esc(phaseLabel) + '</span></div>' +
+            '<span class="rpa-chip">' + esc(smart.backendLabel || '') + '</span>' +
+          '</div>' +
+          '<div style="font-size:12px">' + esc(running.lastNote || '') + '</div>' +
+          '<div><button class="rpa-btn rpa-btn-sm rpa-btn-primary" data-act="smart-escalate" data-smart-session="' + esc(running.hostSessionId) + '" type="button">' +
+            icon('swap_horiz', 14) + '<span>' + esc(t('smartEscalate')) + '</span></button></div>' +
+        '</div>'
+      );
+    }
+    if (turn) {
+      const matched = smart.activeSessions.find((s) => s.activeTurnId === turn.turn_id || s.rpaSessionId === turn.session_id);
+      if (matched && matched.escalationReason) {
+        return (
+          '<div class="rpa-card rpa-card-tonal" style="padding:9px 12px">' +
+            '<div class="rpa-row-between">' +
+              '<div class="rpa-section-title" style="color:inherit">' + icon('sync', 15) + '<span>' + esc(t('smartPhaseWaiting')) + '</span></div>' +
+              '<span class="rpa-chip">' + esc(smart.backendLabel || '') + '</span>' +
+            '</div>' +
+            '<div style="font-size:12px">' + esc(matched.escalationReason) + '</div>' +
+          '</div>'
+        );
+      }
+    }
+    return '';
   }
 
   function renderRelayTab() {
     const active = getActiveTurns();
     const turn = getSelectedTurn();
+    const smartBanner = renderSmartLiveBanner(turn);
     if (!turn) {
       return (
+        smartBanner +
         '<div class="rpa-card rpa-empty">' +
           icon('swap_horiz', 34) +
           '<div style="font-weight:700;color:var(--md-on-surface)">' + esc(t('noActiveTitle')) + '</div>' +
@@ -420,6 +579,7 @@
     const uploads = Array.isArray(turn.upload_files) ? turn.upload_files : [];
     const mode = turn.sync_mode || 'delta';
     const html = [];
+    if (smartBanner) html.push(smartBanner);
 
     // Multi-turn switcher if >1 active turn
     if (active.length > 1) {
@@ -506,11 +666,16 @@
 
     // Waiting Artifacts Card
     if (turn.status === 'WAITING_ARTIFACTS') {
-      const missing = (turn.artifacts && Array.isArray(turn.artifacts.missing_artifacts)) ? turn.artifacts.missing_artifacts : [];
+      const art = turn.artifacts || {};
+      const missing = Array.isArray(art.missing_declared)
+        ? art.missing_declared
+        : (Array.isArray(art.missing_artifacts) ? art.missing_artifacts : []);
+      const incomplete = Array.isArray(art.incomplete_downloads) ? art.incomplete_downloads : [];
       html.push(
         '<div class="rpa-card rpa-card-warn">' +
           '<div class="rpa-section-title" style="color:inherit">' + icon('warning', 16) + '<span>' + esc(t('artifactsTitle')) + '</span></div>' +
           (missing.length > 0 ? '<div class="rpa-mono">' + missing.map((m) => '<div>• ' + esc(m) + '</div>').join('') + '</div>' : '') +
+          (incomplete.length > 0 ? '<div class="rpa-muted" style="margin-top:4px">' + esc(t('incompleteDownloads')) + '</div><div class="rpa-mono">' + incomplete.map((m) => '<div>• ' + esc(m) + '</div>').join('') + '</div>' : '') +
           '<div class="rpa-row">' +
             '<button class="rpa-btn rpa-btn-sm rpa-btn-primary" data-act="rescan" type="button">' + icon('refresh', 14) + '<span>' + esc(t('rescan')) + '</span></button>' +
             '<button class="rpa-btn rpa-btn-sm" data-act="open-art-dir" type="button">' + icon('folder_open', 14) + '<span>' + esc(t('artDir')) + '</span></button>' +
@@ -534,10 +699,117 @@
     return html.join('');
   }
 
+  function renderSmartTab() {
+    const cfg = state.smartConfig || {
+      source: 'dsh',
+      dshProvider: '',
+      dshModel: '',
+      openaiBaseUrl: 'http://127.0.0.1:11434/v1',
+      openaiModel: '',
+      openaiApiKeySet: false,
+      openaiApiKeyMasked: '',
+      enableReadOnlyRecon: true,
+      enableProtocolTranslation: true,
+      enableMechanicalExec: true,
+      maxReconSteps: 3,
+      maxExecSteps: 6,
+      maxConsecutiveErrors: 2,
+    };
+    const smartSnap = state.dashboard && state.dashboard.smart;
+    const isReady = Boolean(smartSnap && smartSnap.configured);
+    const backendLabel = (smartSnap && smartSnap.backendLabel) || '';
+    const curDshVal = (cfg.dshProvider && cfg.dshModel) ? (cfg.dshProvider + '::' + cfg.dshModel) : '';
+    const dshOptions = ['<option value="">' + esc(t('smartDshAuto')) + '</option>'];
+    const seenVals = new Set(['']);
+    for (const m of state.smartModels) {
+      const val = m.provider + '::' + m.id;
+      seenVals.add(val);
+      dshOptions.push(
+        '<option value="' + esc(val) + '"' + (curDshVal === val ? ' selected' : '') + '>' +
+          esc(m.providerName + ' / ' + m.name + ' (' + m.id + ')') +
+        '</option>'
+      );
+    }
+    if (curDshVal && !seenVals.has(curDshVal)) {
+      dshOptions.push('<option value="' + esc(curDshVal) + '" selected>' + esc(cfg.dshProvider + ' / ' + cfg.dshModel) + '</option>');
+    }
+
+    let sourceFields = '';
+    if (cfg.source === 'dsh') {
+      sourceFields =
+        '<div class="rpa-field"><label>' + esc(t('smartDshModel')) + '</label>' +
+          '<select class="rpa-select" id="rpa-smart-dsh-model">' + dshOptions.join('') + '</select>' +
+        '</div>' +
+        '<div><button class="rpa-btn rpa-btn-sm" data-act="smart-refresh-models" type="button">' +
+          icon('refresh', 14) + '<span>' + esc(t('smartRefreshModels')) + '</span></button></div>';
+    } else {
+      sourceFields =
+        '<div class="rpa-field"><label>' + esc(t('smartBaseUrl')) + '</label>' +
+          '<input class="rpa-input" id="rpa-smart-base-url" value="' + esc(cfg.openaiBaseUrl || 'http://127.0.0.1:11434/v1') + '" placeholder="http://127.0.0.1:11434/v1" />' +
+        '</div>' +
+        '<div class="rpa-field"><label>' + esc(t('smartOaiModel')) + '</label>' +
+          '<input class="rpa-input" id="rpa-smart-oai-model" value="' + esc(cfg.openaiModel || '') + '" placeholder="qwen2.5-coder:7b / deepseek-chat" />' +
+        '</div>' +
+        '<div class="rpa-field"><label>' + esc(t('smartApiKey')) + '</label>' +
+          '<div class="rpa-row">' +
+            '<input class="rpa-input" style="flex:1" id="rpa-smart-api-key" type="password" value="" placeholder="' +
+              esc(cfg.openaiApiKeySet ? (t('smartApiKeySaved') + cfg.openaiApiKeyMasked) : 'sk-...') + '" />' +
+            (cfg.openaiApiKeySet ? '<button class="rpa-btn rpa-btn-sm rpa-btn-danger" data-act="smart-clear-key" type="button">' + esc(t('smartClearKey')) + '</button>' : '') +
+          '</div>' +
+        '</div>';
+    }
+
+    const testRes = state.smartTestResult;
+    const testBanner = testRes
+      ? '<div class="rpa-card ' + (testRes.ok ? '' : 'rpa-card-error') + '" style="padding:8px 10px;font-size:12px">' +
+          '<div><strong>' + esc(testRes.ok ? 'OK' : 'FAILED') + '</strong> · ' + esc(testRes.backendLabel || '') + ' (' + esc(testRes.latencyMs) + ' ms)</div>' +
+          '<div class="rpa-mono" style="margin-top:2px">' + esc(testRes.ok ? (testRes.replyPreview || 'pong') : (testRes.error || '')) + '</div>' +
+        '</div>'
+      : '';
+
+    return (
+      '<div class="rpa-card">' +
+        '<div class="rpa-row-between">' +
+          '<div class="rpa-section-title">' + icon('sync', 16) + '<span>' + esc(t('smartTitle')) + '</span></div>' +
+          '<span class="rpa-chip ' + (isReady ? 'rpa-chip-ok' : 'rpa-chip-warn') + '">' +
+            esc(isReady ? t('smartStatusReady') : t('smartStatusOffline')) +
+          '</span>' +
+        '</div>' +
+        (backendLabel ? '<div class="rpa-mono rpa-muted">' + esc(backendLabel) + '</div>' : '') +
+        '<div class="rpa-muted">' + esc(t('smartPrinciple')) + '</div>' +
+      '</div>' +
+      '<div class="rpa-card">' +
+        '<div class="rpa-field"><label>' + esc(t('smartSource')) + '</label>' +
+          '<div class="rpa-seg">' +
+            '<button type="button" data-smart-source="dsh" class="' + (cfg.source === 'dsh' ? 'active' : '') + '">' + esc(t('smartSourceDsh')) + '</button>' +
+            '<button type="button" data-smart-source="openai" class="' + (cfg.source === 'openai' ? 'active' : '') + '">' + esc(t('smartSourceOpenai')) + '</button>' +
+          '</div>' +
+        '</div>' +
+        sourceFields +
+      '</div>' +
+      '<div class="rpa-card">' +
+        '<div class="rpa-section-title">' + icon('shield', 16) + '<span>' + esc(t('smartScopesTitle')) + '</span></div>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-smart-recon"' + (cfg.enableReadOnlyRecon ? ' checked' : '') + ' /><span>' + esc(t('smartScopeRecon')) + '</span></label>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-smart-translate"' + (cfg.enableProtocolTranslation ? ' checked' : '') + ' /><span>' + esc(t('smartScopeTranslate')) + '</span></label>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-smart-exec"' + (cfg.enableMechanicalExec ? ' checked' : '') + ' /><span>' + esc(t('smartScopeExec')) + '</span></label>' +
+        '<div class="rpa-row" style="margin-top:4px">' +
+          '<div class="rpa-field"><label>' + esc(t('smartMaxRecon')) + '</label><input class="rpa-input" id="rpa-smart-max-recon" type="number" min="1" max="8" value="' + esc(cfg.maxReconSteps) + '" /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('smartMaxExec')) + '</label><input class="rpa-input" id="rpa-smart-max-exec" type="number" min="1" max="15" value="' + esc(cfg.maxExecSteps) + '" /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('smartMaxErr')) + '</label><input class="rpa-input" id="rpa-smart-max-err" type="number" min="1" max="5" value="' + esc(cfg.maxConsecutiveErrors) + '" /></div>' +
+        '</div>' +
+        '<div class="rpa-row">' +
+          '<button class="rpa-btn rpa-btn-primary" data-act="save-smart-config" type="button">' + icon('check_circle', 15) + '<span>' + esc(t('smartSave')) + '</span></button>' +
+          '<button class="rpa-btn" data-act="test-smart-model" type="button"' + (state.smartTesting ? ' disabled' : '') + '>' + icon('sync', 15) + '<span>' + esc(state.smartTesting ? t('smartTesting') : t('smartTest')) + '</span></button>' +
+        '</div>' +
+        testBanner +
+      '</div>'
+    );
+  }
+
   function renderProfilesTab() {
     const profiles = (state.dashboard && Array.isArray(state.dashboard.profiles)) ? state.dashboard.profiles : [];
     const activeTurn = getSelectedTurn();
-    const builtInIds = new Set(['rpa-text', 'rpa-files', 'rpa-zip']);
+    const builtInIds = new Set(['rpa-text', 'rpa-files', 'rpa-zip', 'rpa-smart']);
     const listHtml = profiles.map((p) => {
       const inp = (p && p.input) || {};
       const mode = inp.mode || p.input_mode || 'plain_text';
@@ -653,14 +925,23 @@
   function renderBody(force) {
     const body = $('rpa-body');
     if (!body) return;
-    // Preserve live textarea focus & draft ONLY while staying on the SAME turn & status
+    // Preserve live form focus & draft ONLY while staying on the SAME turn & status
     // (if a brand-new turn arrives or status transitions, always re-render immediately!).
     const activeEl = shadow.activeElement;
     const isTypingInReply = activeEl && activeEl.id === 'rpa-reply-input';
+    const isEditingProfile = state.tab === 'profiles' && activeEl && (
+      activeEl.id === 'rpa-prof-id' ||
+      activeEl.id === 'rpa-prof-name' ||
+      activeEl.id === 'rpa-prof-mode' ||
+      activeEl.id === 'rpa-prof-maxfiles'
+    );
+    const isEditingSmart = state.tab === 'smart' && activeEl && typeof activeEl.id === 'string' && activeEl.id.startsWith('rpa-smart-');
     const turn = getSelectedTurn();
     const curTurnId = turn ? turn.turn_id : '';
     const curTurnStatus = turn ? turn.status : '';
     const turnChanged = (curTurnId !== lastRenderedTurnId || curTurnStatus !== lastRenderedTurnStatus);
+    const smartSnap = state.dashboard && state.dashboard.smart;
+    const runningSmart = getRunningSmartSession();
     const key = JSON.stringify({
       tab: state.tab,
       lang: state.lang,
@@ -677,8 +958,12 @@
       profilesCount: (state.dashboard && state.dashboard.profiles && state.dashboard.profiles.length) || 0,
       sessionsCount: (state.dashboard && state.dashboard.sessions && state.dashboard.sessions.length) || 0,
       auditCount: state.auditLogs.length,
+      smartReady: Boolean(smartSnap && smartSnap.configured),
+      smartLabel: (smartSnap && smartSnap.backendLabel) || '',
+      smartPhase: runningSmart ? (runningSmart.phase + ':' + runningSmart.reconSteps + ':' + runningSmart.execSteps) : '',
+      smartTesting: state.smartTesting,
     });
-    if (!force && (key === lastRenderKey || (isTypingInReply && state.tab === 'relay' && !turnChanged))) {
+    if (!force && (key === lastRenderKey || (isTypingInReply && state.tab === 'relay' && !turnChanged) || isEditingProfile || isEditingSmart)) {
       return;
     }
     lastRenderKey = key;
@@ -686,6 +971,7 @@
     lastRenderedTurnStatus = curTurnStatus;
 
     if (state.tab === 'relay') body.innerHTML = renderRelayTab();
+    else if (state.tab === 'smart') body.innerHTML = renderSmartTab();
     else if (state.tab === 'profiles') body.innerHTML = renderProfilesTab();
     else if (state.tab === 'sessions') body.innerHTML = renderSessionsTab();
     else body.innerHTML = renderSettingsTab();
@@ -767,7 +1053,14 @@
       if (r.data && r.data.ok) {
         delete state.drafts[turn.turn_id];
         state.lastValidationErr = null;
-        showToast(t('submitted'));
+        const repairs = r.data.validation && Array.isArray(r.data.validation.repairs) ? r.data.validation.repairs : [];
+        if (r.data.smart_translated) {
+          showToast(t('submittedSmartTranslated'));
+        } else if (repairs.length > 0) {
+          showToast(t('submittedRepaired').replace('{n}', String(repairs.length)));
+        } else {
+          showToast(t('submitted'));
+        }
       } else {
         state.lastValidationErr = {
           turnId: turn.turn_id,
@@ -802,6 +1095,9 @@
     renderHeaderAndTabs();
     renderBody(true);
     if (state.tab === 'sessions') void loadAuditLogs();
+    if (state.tab === 'smart') {
+      void loadSmartConfigAndModels().then(() => renderBody(true));
+    }
   });
 
   $('rpa-body').addEventListener('input', (e) => {
@@ -884,7 +1180,109 @@
       return;
     }
 
+    const smartSource = btn.getAttribute('data-smart-source');
+    if (smartSource) {
+      state.smartConfig = Object.assign({}, state.smartConfig || {}, { source: smartSource });
+      state.smartTestResult = null;
+      renderBody(true);
+      return;
+    }
+
+    const collectSmartPatch = () => {
+      const cfg = state.smartConfig || { source: 'dsh' };
+      const patch = {
+        source: cfg.source || 'dsh',
+        enableReadOnlyRecon: Boolean($('rpa-smart-recon') ? $('rpa-smart-recon').checked : true),
+        enableProtocolTranslation: Boolean($('rpa-smart-translate') ? $('rpa-smart-translate').checked : true),
+        enableMechanicalExec: Boolean($('rpa-smart-exec') ? $('rpa-smart-exec').checked : true),
+        maxReconSteps: parseInt(($('rpa-smart-max-recon') && $('rpa-smart-max-recon').value) || '3', 10) || 3,
+        maxExecSteps: parseInt(($('rpa-smart-max-exec') && $('rpa-smart-max-exec').value) || '6', 10) || 6,
+        maxConsecutiveErrors: parseInt(($('rpa-smart-max-err') && $('rpa-smart-max-err').value) || '2', 10) || 2,
+      };
+      if (patch.source === 'dsh') {
+        const rawSel = ($('rpa-smart-dsh-model') && $('rpa-smart-dsh-model').value) || '';
+        const sep = rawSel.indexOf('::');
+        if (sep > 0) {
+          patch.dshProvider = rawSel.slice(0, sep);
+          patch.dshModel = rawSel.slice(sep + 2);
+        } else {
+          patch.dshProvider = '';
+          patch.dshModel = '';
+        }
+      } else {
+        patch.openaiBaseUrl = ($('rpa-smart-base-url') && $('rpa-smart-base-url').value.trim()) || 'http://127.0.0.1:11434/v1';
+        patch.openaiModel = ($('rpa-smart-oai-model') && $('rpa-smart-oai-model').value.trim()) || '';
+        const keyInput = ($('rpa-smart-api-key') && $('rpa-smart-api-key').value.trim()) || '';
+        if (keyInput) patch.openaiApiKey = keyInput;
+      }
+      return patch;
+    };
+
     const act = btn.getAttribute('data-act');
+    if (act === 'smart-escalate') {
+      const sid = btn.getAttribute('data-smart-session') || '';
+      await fetch('/dsh-rpa/smart-escalate', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ hostSessionId: sid }),
+      });
+      showToast(t('smartEscalated'));
+      await refreshState(true);
+      return;
+    } else if (act === 'smart-refresh-models') {
+      await loadSmartConfigAndModels();
+      renderBody(true);
+      return;
+    } else if (act === 'smart-clear-key') {
+      const resp = await fetch('/dsh-rpa/smart-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ clearApiKey: true }),
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        if (d && d.config) state.smartConfig = d.config;
+        state.smartTestResult = null;
+        showToast(t('smartSaved'));
+        await refreshState(true);
+      }
+      return;
+    } else if (act === 'save-smart-config') {
+      const patch = collectSmartPatch();
+      const resp = await fetch('/dsh-rpa/smart-config', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (resp.ok) {
+        const d = await resp.json();
+        if (d && d.config) state.smartConfig = d.config;
+        state.smartTestResult = null;
+        showToast(t('smartSaved'));
+        await refreshState(true);
+      }
+      return;
+    } else if (act === 'test-smart-model') {
+      const patch = collectSmartPatch();
+      state.smartTesting = true;
+      state.smartTestResult = null;
+      renderBody(true);
+      try {
+        const resp = await fetch('/dsh-rpa/smart-test', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(patch),
+        });
+        state.smartTestResult = await resp.json();
+      } catch (err) {
+        state.smartTestResult = { ok: false, latencyMs: 0, error: String(err) };
+      } finally {
+        state.smartTesting = false;
+        renderBody(true);
+      }
+      return;
+    }
+
     const turn = getSelectedTurn();
     if (act === 'copy-prompt' && turn) {
       await copyText(turn.prompt_text || '');
@@ -895,7 +1293,8 @@
       const expectedTag = `${turn.session_id}/${turn.turn_number}/${turn.request_nonce}`;
       const sourceText = (state.drafts[turn.turn_id] || turn.raw_response || '').trim();
       if (!sourceText) return;
-      const fixed = sourceText.replace(/"tag"\s*:\s*"[^"]*"/g, `"tag":"${expectedTag}"`);
+      // Replace only the first envelope "tag" field so "tag":"..." inside file contents is never corrupted.
+      const fixed = sourceText.replace(/"tag"\s*:\s*"[^"]*"/, `"tag":"${expectedTag}"`);
       state.drafts[turn.turn_id] = fixed;
       const ta = $('rpa-reply-input');
       if (ta) ta.value = fixed;

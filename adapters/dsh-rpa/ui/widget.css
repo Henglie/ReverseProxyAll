@@ -209,9 +209,9 @@
 
 .rpa-tabs {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 4px;
-  padding: 6px 12px;
+  padding: 6px 10px;
   background: var(--md-surface-container-low);
   border-bottom: 1px solid var(--md-outline-variant);
 }
@@ -274,6 +274,30 @@
   background: var(--md-warn-container);
   color: var(--md-warn);
   border-color: transparent;
+}
+
+.rpa-card-tonal {
+  background: var(--md-primary-container);
+  color: var(--md-on-primary-container);
+  border-color: transparent;
+}
+
+.rpa-check-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+  user-select: none;
+}
+
+.rpa-check-row input[type="checkbox"] {
+  margin-top: 2px;
+  accent-color: var(--md-primary);
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 .rpa-row {

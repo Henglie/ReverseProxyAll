@@ -45,11 +45,14 @@ std::vector<std::string> SplitPath(const std::string& p) {
 ApiRouter::ApiRouter(RelayEngine& engine) : engine_(engine) {}
 
 ApiRouter::~ApiRouter() {
+    std::lock_guard<std::mutex> lk(watchMu_);
     watcher_.stop();
 }
 
 void ApiRouter::watchActiveTurnArtifacts(const std::string& turnId) {
-    if (turnId.empty() || turnId == watchedTurnId_) return;
+    if (turnId.empty()) return;
+    std::lock_guard<std::mutex> lk(watchMu_);
+    if (turnId == watchedTurnId_) return;
     auto artDir = engine_.getTurnArtifactsDir(turnId);
     if (artDir.empty()) return;
     watchedTurnId_ = turnId;
@@ -83,7 +86,9 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
             Json m = Json::MakeObject();
             m["id"] = p.id;
             m["name"] = p.displayName;
-            if (p.inputMode == InputMode::PlainText) {
+            if (p.id == "rpa-smart" || p.repairMode == "smart") {
+                m["description"] = "反代一切 · 智能路由模式（小模型负责只读侦察、协议转译与指令落地，核心决策交网页端大模型）";
+            } else if (p.inputMode == InputMode::PlainText) {
                 m["description"] = "反代一切 · 纯文本复制粘贴模式，兼容任意网页版 AI";
             } else if (p.inputMode == InputMode::LimitedFiles) {
                 m["description"] = "反代一切 · 有限多文件模式（最多 " + std::to_string(p.maxFiles) + " 附件，自动聚合溢出文本）";

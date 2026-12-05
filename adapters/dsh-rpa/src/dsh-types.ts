@@ -153,10 +153,15 @@ export interface DshIndexInjectRow {
   text?: string
 }
 
+export interface DshLlmService {
+  registerAdapter(providers: string[], adapter: unknown): () => void
+  listProviders?(): LlmProviderInfo[]
+  listModels?(provider: string): Promise<readonly LlmModelInfo[]>
+  stream?(options: GenerateOptions): AsyncIterable<StreamChunk>
+}
+
 export interface DshPluginContext {
-  llm?: {
-    registerAdapter(providers: string[], adapter: unknown): () => void
-  }
+  llm?: DshLlmService
   webServer?: DshWebServer
   connection?: DshConnectionFence
   logger?: {

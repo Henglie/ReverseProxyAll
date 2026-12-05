@@ -60,7 +60,13 @@ std::string SafeFlatFilename(const std::string& relPath, int idx) {
     std::string name = relPath;
     std::replace(name.begin(), name.end(), '/', '_');
     std::replace(name.begin(), name.end(), '\\', '_');
-    if (name.size() > 100) name = name.substr(name.size() - 100);
+    if (name.size() > 100) {
+        size_t start = name.size() - 100;
+        while (start < name.size() && (static_cast<unsigned char>(name[start]) & 0xC0) == 0x80) {
+            ++start;
+        }
+        name = name.substr(start);
+    }
     return std::to_string(idx) + "_" + name;
 }
 
@@ -225,17 +231,27 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
                     res.textBatches.push_back(currentBatch);
                     currentBatch.clear();
                 }
+                const size_t chunkBudget = (maxBatchChars > 512) ? (maxBatchChars - 256) : maxBatchChars;
+                std::vector<std::string> chunks;
                 size_t offset = 0;
-                int part = 1;
-                size_t totalParts = (txt.size() + maxBatchChars - 1) / maxBatchChars;
                 while (offset < txt.size()) {
-                    size_t take = std::min(maxBatchChars - 256, txt.size() - offset);
-                    std::string partHeader = lf.meta.relativePath + "#part" + std::to_string(part)
-                                             + "/" + std::to_string(totalParts);
-                    res.textBatches.push_back(MakeFileBlock(partHeader, lf.meta.sha256, lf.meta.mime,
-                                                            txt.substr(offset, take)));
+                    size_t take = std::min(chunkBudget, txt.size() - offset);
+                    if (offset + take < txt.size()) {
+                        // Back up to a valid UTF-8 codepoint boundary so multibyte chars are never split.
+                        size_t endPos = offset + take;
+                        while (endPos > offset && (static_cast<unsigned char>(txt[endPos]) & 0xC0) == 0x80) {
+                            --endPos;
+                        }
+                        if (endPos > offset) take = endPos - offset;
+                    }
+                    chunks.push_back(txt.substr(offset, take));
                     offset += take;
-                    ++part;
+                }
+                const size_t totalParts = chunks.size();
+                for (size_t pi = 0; pi < totalParts; ++pi) {
+                    std::string partHeader = lf.meta.relativePath + "#part" + std::to_string(pi + 1)
+                                             + "/" + std::to_string(totalParts);
+                    res.textBatches.push_back(MakeFileBlock(partHeader, lf.meta.sha256, lf.meta.mime, chunks[pi]));
                 }
             } else {
                 if (!currentBatch.empty() && currentBatch.size() + block.size() > maxBatchChars) {

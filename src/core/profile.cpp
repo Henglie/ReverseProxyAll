@@ -234,6 +234,15 @@ std::vector<WebProfile> WebProfile::DefaultPresets() {
     zipProf.zipPromptPlacement = ZipPromptPlacement::TextboxOnly;
     list.push_back(zipProf);
 
+    WebProfile smart = WebProfile::Default();
+    smart.id = "rpa-smart";
+    smart.displayName = "反代一切-智能路由";
+    smart.inputMode = InputMode::PlainText;
+    smart.supportsImages = false;
+    smart.supportsZip = false;
+    smart.repairMode = "smart";
+    list.push_back(smart);
+
     return list;
 }
 

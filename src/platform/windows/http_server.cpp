@@ -31,7 +31,7 @@ std::string Trim(const std::string& s) {
     return s.substr(b, e - b);
 }
 
-std::string UrlDecode(const std::string& s) {
+std::string UrlDecode(const std::string& s, bool plusAsSpace = true) {
     std::string out;
     out.reserve(s.size());
     for (size_t i = 0; i < s.size(); ++i) {
@@ -48,7 +48,7 @@ std::string UrlDecode(const std::string& s) {
                 i += 2;
                 continue;
             }
-        } else if (s[i] == '+') {
+        } else if (plusAsSpace && s[i] == '+') {
             out.push_back(' ');
             continue;
         }
@@ -272,7 +272,11 @@ HttpResponse LoopbackHttpServer::serveStaticFile(const std::string& urlPath) con
     auto target = std::filesystem::weakly_canonical(canonRoot / std::filesystem::u8path(rel), ec);
     auto rootStr = canonRoot.generic_u8string();
     auto targetStr = target.generic_u8string();
-    if (ec || targetStr.size() <= rootStr.size() || targetStr.compare(0, rootStr.size(), rootStr) != 0) {
+    while (rootStr.size() > 1 && rootStr.back() == '/') rootStr.pop_back();
+    bool insideRoot = !ec && targetStr.size() > rootStr.size()
+                      && targetStr.compare(0, rootStr.size(), rootStr) == 0
+                      && (rootStr.back() == '/' || targetStr[rootStr.size()] == '/');
+    if (!insideRoot) {
         return JsonError(403, "PATH_ESCAPE", "Static path escapes UI root");
     }
     if (!std::filesystem::exists(target, ec) || !std::filesystem::is_regular_file(target, ec)) {
@@ -333,6 +337,16 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
                         }
                     }
                 }
+                if (contentLength > kMaxRequestBytes || hdrEnd + 4 + contentLength > kMaxRequestBytes) {
+                    auto resp = JsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 32 MB limit");
+                    std::ostringstream oss;
+                    oss << "HTTP/1.1 413 Payload Too Large\r\nContent-Type: " << resp.contentType
+                        << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n\r\n" << resp.body;
+                    std::string wire = oss.str();
+                    ::send(client, wire.data(), static_cast<int>(wire.size()), 0);
+                    ::closesocket(client);
+                    return;
+                }
             }
         }
         if (hdrEnd != std::string::npos && raw.size() >= hdrEnd + 4 + contentLength) {
@@ -341,6 +355,16 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
     }
 
     if (hdrEnd == std::string::npos) {
+        ::closesocket(client);
+        return;
+    }
+    if (raw.size() < hdrEnd + 4 + contentLength) {
+        auto resp = JsonError(400, "TRUNCATED_BODY", "Request body truncated before Content-Length bytes received");
+        std::ostringstream oss;
+        oss << "HTTP/1.1 400 Bad Request\r\nContent-Type: " << resp.contentType
+            << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n\r\n" << resp.body;
+        std::string wire = oss.str();
+        ::send(client, wire.data(), static_cast<int>(wire.size()), 0);
         ::closesocket(client);
         return;
     }
@@ -357,9 +381,9 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
     }
     auto qpos = req.rawTarget.find('?');
     if (qpos == std::string::npos) {
-        req.path = UrlDecode(req.rawTarget);
+        req.path = UrlDecode(req.rawTarget, false);
     } else {
-        req.path = UrlDecode(req.rawTarget.substr(0, qpos));
+        req.path = UrlDecode(req.rawTarget.substr(0, qpos), false);
         std::string qs = req.rawTarget.substr(qpos + 1);
         size_t pos = 0;
         while (pos < qs.size()) {
@@ -367,9 +391,9 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
             std::string kv = (amp == std::string::npos) ? qs.substr(pos) : qs.substr(pos, amp - pos);
             auto eq = kv.find('=');
             if (eq != std::string::npos) {
-                req.query[UrlDecode(kv.substr(0, eq))] = UrlDecode(kv.substr(eq + 1));
+                req.query[UrlDecode(kv.substr(0, eq), true)] = UrlDecode(kv.substr(eq + 1), true);
             } else if (!kv.empty()) {
-                req.query[UrlDecode(kv)] = "";
+                req.query[UrlDecode(kv, true)] = "";
             }
             if (amp == std::string::npos) break;
             pos = amp + 1;

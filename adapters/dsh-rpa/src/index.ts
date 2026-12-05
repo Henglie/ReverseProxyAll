@@ -11,10 +11,16 @@ import type {
 import { RpaLlmAdapter, type RpaAdapterOptions } from './adapter.js'
 import { RpaLocalClient } from './client.js'
 import { RpaNativeBridge } from './native-bridge.js'
+import { SmartConfigStore, type SmartRouteConfigPatch } from './smart-config.js'
+import { SmallModelClient } from './small-model.js'
+import { SmartRouter } from './smart-router.js'
 
 export { RpaLlmAdapter } from './adapter.js'
 export { RpaLocalClient, RpaClientError } from './client.js'
 export { RpaNativeBridge } from './native-bridge.js'
+export { SmartConfigStore } from './smart-config.js'
+export { SmallModelClient } from './small-model.js'
+export { SmartRouter } from './smart-router.js'
 export { rpaTurnToDshChunks, serializeDshOptionsToRpaRequest } from './translate.js'
 export type * from './dsh-types.js'
 
@@ -153,7 +159,8 @@ function createTrustFence(ctx: DshPluginContext) {
       if (site === 'cross-site') return 403
 
       const rawOrigin = Array.isArray(headers.origin) ? headers.origin[0] : headers.origin
-      if (typeof rawOrigin === 'string' && rawOrigin.length > 0 && rawOrigin !== 'null') {
+      if (typeof rawOrigin === 'string' && rawOrigin.length > 0) {
+        if (rawOrigin.trim().toLowerCase() === 'null') return 403
         let originUrl: URL
         try {
           originUrl = new URL(rawOrigin)
@@ -258,16 +265,23 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
     sharedClient.getBridge()?.shutdown()
   })
 
+  // 2b. Initialize Smart Route (`rpa-smart`) store, dual-source small model client, and router.
+  const providerId = config.providerId || 'rpa'
+  const smartConfigStore = new SmartConfigStore(config.dataDir)
+  const smallModelClient = new SmallModelClient(providerId, null)
+  const smartRouter = new SmartRouter(smartConfigStore, smallModelClient, sharedClient)
+
   // 3. Register LLM adapter once `llm` service is available.
   const mountLlm = (ctx: DshPluginContext) => {
     if (!ctx.llm) return
-    const providerId = config.providerId || 'rpa'
+    smallModelClient.setLlmService(ctx.llm)
     const adapterOpts: RpaAdapterOptions = {
       providerId,
       providerName: config.providerName || 'Reverse Proxy All (RPA)',
       dataDir: config.dataDir,
       pollIntervalMs: config.pollIntervalMs,
       client: sharedClient,
+      smartRouter,
       resolveWorkspaceRoot: () => {
         try {
           const ws = ctx.get?.('workspace') as { root?: string; cwd?: string } | undefined
@@ -280,12 +294,18 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
     const adapter = new RpaLlmAdapter(adapterOpts)
     const disposeLlm = ctx.llm.registerAdapter([providerId], adapter)
     if (typeof ctx.effect === 'function') {
-      ctx.effect(() => () => disposeLlm(), 'dsh-rpa: unregister LLM adapter')
+      ctx.effect(() => () => {
+        smallModelClient.setLlmService(null)
+        disposeLlm()
+      }, 'dsh-rpa: unregister LLM adapter')
     } else {
-      registerDisposer(disposeLlm)
+      registerDisposer(() => {
+        smallModelClient.setLlmService(null)
+        disposeLlm()
+      })
     }
     ctx.logger?.info?.(
-      `[dsh-rpa] Registered embedded RPA LLM provider "${providerId}" (mode=${sharedClient.isInProcess() ? 'in-process N-API' : 'http'})`,
+      `[dsh-rpa] Registered embedded RPA LLM provider "${providerId}" (mode=${sharedClient.isInProcess() ? 'in-process N-API' : 'http'}, smart-route enabled)`,
     )
   }
 
@@ -348,7 +368,112 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
 
     registerGuarded('/dsh-rpa/dashboard.json', async (_req, res) => {
       const resp = await sharedClient.rawRequest('GET', '/api/v1/dashboard')
+      if (resp.status >= 200 && resp.status < 300) {
+        try {
+          const parsed = JSON.parse(resp.body) as Record<string, unknown>
+          parsed.smart = await smartRouter.getDashboardSnapshot()
+          sendResponse(res, resp.status, 'application/json; charset=utf-8', JSON.stringify(parsed))
+          return
+        } catch {
+          // fall through to raw body
+        }
+      }
       sendResponse(res, resp.status, resp.contentType, resp.body)
+    })
+
+    registerGuarded('/dsh-rpa/smart-config', async (req, res) => {
+      const m = String(req.method || 'GET').toUpperCase()
+      if (m === 'GET') {
+        sendResponse(
+          res,
+          200,
+          'application/json; charset=utf-8',
+          JSON.stringify({ ok: true, config: smartConfigStore.getPublic() }),
+        )
+        return
+      }
+      if (m === 'POST') {
+        const raw = await readRequestBody(req)
+        let patch: SmartRouteConfigPatch
+        try {
+          patch = JSON.parse(raw || '{}') as SmartRouteConfigPatch
+        } catch {
+          sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid JSON' }))
+          return
+        }
+        smartConfigStore.update(patch)
+        sendResponse(
+          res,
+          200,
+          'application/json; charset=utf-8',
+          JSON.stringify({
+            ok: true,
+            config: smartConfigStore.getPublic(),
+            smart: await smartRouter.getDashboardSnapshot(),
+          }),
+        )
+        return
+      }
+      sendResponse(res, 405, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Method not allowed' }))
+    })
+
+    registerGuarded('/dsh-rpa/smart-models', async (_req, res) => {
+      const models = await smallModelClient.listAvailableDshModels()
+      sendResponse(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, models }))
+    })
+
+    registerGuarded('/dsh-rpa/smart-test', async (req, res) => {
+      if (String(req.method || '').toUpperCase() !== 'POST') {
+        sendResponse(res, 405, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'POST required' }))
+        return
+      }
+      const raw = await readRequestBody(req)
+      let overridePatch: SmartRouteConfigPatch = {}
+      if (raw.trim()) {
+        try {
+          overridePatch = JSON.parse(raw) as SmartRouteConfigPatch
+        } catch {
+          sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid JSON' }))
+          return
+        }
+      }
+      const cur = smartConfigStore.get()
+      const testCfg = {
+        ...cur,
+        ...(overridePatch.source ? { source: overridePatch.source } : {}),
+        ...(typeof overridePatch.dshProvider === 'string' ? { dshProvider: overridePatch.dshProvider.trim() } : {}),
+        ...(typeof overridePatch.dshModel === 'string' ? { dshModel: overridePatch.dshModel.trim() } : {}),
+        ...(typeof overridePatch.openaiBaseUrl === 'string' && overridePatch.openaiBaseUrl.trim()
+          ? { openaiBaseUrl: overridePatch.openaiBaseUrl.trim() }
+          : {}),
+        ...(typeof overridePatch.openaiModel === 'string' ? { openaiModel: overridePatch.openaiModel.trim() } : {}),
+        ...(overridePatch.clearApiKey
+          ? { openaiApiKey: '' }
+          : typeof overridePatch.openaiApiKey === 'string' && overridePatch.openaiApiKey.trim()
+            ? { openaiApiKey: overridePatch.openaiApiKey.trim() }
+            : {}),
+      }
+      const result = await smallModelClient.testConnection(testCfg)
+      sendResponse(res, 200, 'application/json; charset=utf-8', JSON.stringify(result))
+    })
+
+    registerGuarded('/dsh-rpa/smart-escalate', async (req, res) => {
+      if (String(req.method || '').toUpperCase() !== 'POST') {
+        sendResponse(res, 405, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'POST required' }))
+        return
+      }
+      const raw = await readRequestBody(req)
+      let hostSessionId = ''
+      if (raw.trim()) {
+        try {
+          const obj = JSON.parse(raw) as { hostSessionId?: string }
+          hostSessionId = typeof obj.hostSessionId === 'string' ? obj.hostSessionId : ''
+        } catch {
+          // ignore
+        }
+      }
+      const escalated = smartRouter.escalateToWebBrain(hostSessionId || undefined)
+      sendResponse(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, escalated }))
     })
 
     registerGuarded('/dsh-rpa/rpc', async (req, res) => {
@@ -373,6 +498,15 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
       // Never allow blocking poll over synchronous RPC endpoint
       if (apiPath.includes('/poll')) {
         sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Blocking poll not permitted on UI RPC' }))
+        return
+      }
+      // Intercept reply submissions so `rpa-smart` turns benefit from optional small-model protocol translation
+      const replyMatch = method === 'POST' ? /^\/api\/v1\/turns\/([^/]+)\/reply$/.exec(apiPath) : null
+      if (replyMatch && envelope.body && typeof envelope.body === 'object') {
+        const rawReplyText = String((envelope.body as { raw_text?: unknown }).raw_text ?? '')
+        const turnId = decodeURIComponent(replyMatch[1])
+        const resp = await smartRouter.submitReplyWithOptionalTranslation(turnId, rawReplyText)
+        sendResponse(res, resp.status, resp.contentType, resp.body)
         return
       }
       const bodyStr = envelope.body !== undefined ? JSON.stringify(envelope.body) : ''

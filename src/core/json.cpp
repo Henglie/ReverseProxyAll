@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <locale>
 #include <sstream>
 
 namespace rpa {
@@ -375,6 +376,7 @@ void DumpImpl(const Json& j, int indent, int level, std::string& out) {
                     out += "null";
                 } else {
                     std::ostringstream oss;
+                    oss.imbue(std::locale::classic());
                     oss << std::setprecision(15) << v;
                     out += oss.str();
                 }

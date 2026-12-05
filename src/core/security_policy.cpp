@@ -48,6 +48,46 @@ bool IsAllowedHiddenFile(const std::string& lowerName) {
     return kAllow.count(lowerName) > 0;
 }
 
+bool IsWindowsReservedName(const std::string& seg) {
+    auto dot = seg.find('.');
+    std::string base = Lower(dot == std::string::npos ? seg : seg.substr(0, dot));
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul") return true;
+    if (base.size() == 4 && (StartsWith(base, "com") || StartsWith(base, "lpt"))
+        && base[3] >= '1' && base[3] <= '9') {
+        return true;
+    }
+    return false;
+}
+
+void RedactPemBlocksLinear(std::string& s) {
+    constexpr const char* kBegin = "-----BEGIN ";
+    constexpr const char* kKeyEnd = "PRIVATE KEY-----";
+    constexpr const char* kEnd = "-----END ";
+    size_t pos = 0;
+    while ((pos = s.find(kBegin, pos)) != std::string::npos) {
+        size_t lineEnd = s.find('\n', pos);
+        size_t keyTag = s.find(kKeyEnd, pos + 11);
+        if (keyTag == std::string::npos || (lineEnd != std::string::npos && keyTag > lineEnd) || keyTag - pos > 80) {
+            pos += 11;
+            continue;
+        }
+        size_t headerDone = keyTag + 16;
+        size_t endStart = s.find(kEnd, headerDone);
+        if (endStart == std::string::npos) break;
+        size_t endLineEnd = s.find('\n', endStart);
+        size_t endKeyTag = s.find(kKeyEnd, endStart + 9);
+        if (endKeyTag == std::string::npos || (endLineEnd != std::string::npos && endKeyTag > endLineEnd)
+            || endKeyTag - endStart > 80) {
+            pos = headerDone;
+            continue;
+        }
+        size_t replaceEnd = endKeyTag + 16;
+        static constexpr const char* kReplacement = "[REDACTED_PRIVATE_KEY]";
+        s.replace(pos, replaceEnd - pos, kReplacement);
+        pos += std::char_traits<char>::length(kReplacement);
+    }
+}
+
 }  // namespace
 
 ExportPolicyDecision SecurityPolicy::EvaluateExportPath(
@@ -194,6 +234,10 @@ bool SecurityPolicy::ValidateArtifactRelativePath(const std::string& rawPath,
             reasonOut = "artifact path contains control character";
             return false;
         }
+        if (c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*') {
+            reasonOut = "artifact path contains illegal filename character";
+            return false;
+        }
     }
     if (rawPath[0] == '/' || rawPath[0] == '\\') {
         reasonOut = "absolute artifact path forbidden";
@@ -220,6 +264,14 @@ bool SecurityPolicy::ValidateArtifactRelativePath(const std::string& rawPath,
             reasonOut = "path traversal forbidden in artifact path";
             return false;
         }
+        if (seg.back() == '.' || seg.back() == ' ') {
+            reasonOut = "trailing dot or space forbidden in artifact path segment";
+            return false;
+        }
+        if (IsWindowsReservedName(seg)) {
+            reasonOut = "Windows reserved device name forbidden in artifact path: " + seg;
+            return false;
+        }
     }
     normalizedOut = norm;
     return true;
@@ -231,33 +283,53 @@ std::vector<SecretFinding> SecurityPolicy::ScanContentSecrets(const std::string&
         findings.push_back({"PEM_PRIVATE_KEY", "Detected PEM private key block"});
     }
     static const std::regex kOpenAiKey(R"(\bsk-(?:proj-)?[A-Za-z0-9_-]{20,}\b)");
-    static const std::regex kGhToken(R"(\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b)");
+    static const std::regex kGhToken(R"(\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})\b)");
     static const std::regex kAwsKey(R"(\bAKIA[0-9A-Z]{16}\b)");
-    if (std::regex_search(content, kOpenAiKey)) {
-        findings.push_back({"API_KEY_SK", "Detected sk-* API key pattern"});
-    }
-    if (std::regex_search(content, kGhToken)) {
-        findings.push_back({"GITHUB_TOKEN", "Detected GitHub access token pattern"});
-    }
-    if (std::regex_search(content, kAwsKey)) {
-        findings.push_back({"AWS_ACCESS_KEY", "Detected AWS access key ID pattern"});
+    static const std::regex kGoogleKey(R"(\bAIza[0-9A-Za-z_-]{35}\b)");
+    static const std::regex kSlackToken(R"(\bxox[baprs]-[A-Za-z0-9-]{10,}\b)");
+    try {
+        if (std::regex_search(content, kOpenAiKey)) {
+            findings.push_back({"API_KEY_SK", "Detected sk-* API key pattern"});
+        }
+        if (std::regex_search(content, kGhToken)) {
+            findings.push_back({"GITHUB_TOKEN", "Detected GitHub access token pattern"});
+        }
+        if (std::regex_search(content, kAwsKey)) {
+            findings.push_back({"AWS_ACCESS_KEY", "Detected AWS access key ID pattern"});
+        }
+        if (std::regex_search(content, kGoogleKey)) {
+            findings.push_back({"GOOGLE_API_KEY", "Detected Google API key pattern"});
+        }
+        if (std::regex_search(content, kSlackToken)) {
+            findings.push_back({"SLACK_TOKEN", "Detected Slack token pattern"});
+        }
+    } catch (const std::regex_error&) {
+        // Defensive guard against regex engine complexity limits on adversarial input
     }
     return findings;
 }
 
 std::string SecurityPolicy::RedactSecretsForLog(const std::string& text) {
     std::string out = text;
-    static const std::regex kPem(R"(-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----)");
+    // Linear O(N) PEM redaction avoids std::regex backtracking stack overflow on large keys/logs.
+    RedactPemBlocksLinear(out);
     static const std::regex kBearer(R"((Bearer\s+)[A-Za-z0-9._\-]{8,})", std::regex::icase);
     static const std::regex kSk(R"(\bsk-(?:proj-)?[A-Za-z0-9_-]{16,}\b)");
-    static const std::regex kGh(R"(\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b)");
+    static const std::regex kGh(R"(\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b)");
+    static const std::regex kGoogle(R"(\bAIza[0-9A-Za-z_-]{35}\b)");
+    static const std::regex kSlack(R"(\bxox[baprs]-[A-Za-z0-9-]{10,}\b)");
     static const std::regex kKv(R"(((?:api[_-]?key|password|passwd|secret|access[_-]?token|x-rpa-token)\s*[:=]\s*["']?)[^\s"',;}{]{6,})", std::regex::icase);
 
-    out = std::regex_replace(out, kPem, "[REDACTED_PRIVATE_KEY]");
-    out = std::regex_replace(out, kBearer, "$1[REDACTED]");
-    out = std::regex_replace(out, kSk, "[REDACTED_API_KEY]");
-    out = std::regex_replace(out, kGh, "[REDACTED_GH_TOKEN]");
-    out = std::regex_replace(out, kKv, "$1[REDACTED]");
+    try {
+        out = std::regex_replace(out, kBearer, "$1[REDACTED]");
+        out = std::regex_replace(out, kSk, "[REDACTED_API_KEY]");
+        out = std::regex_replace(out, kGh, "[REDACTED_GH_TOKEN]");
+        out = std::regex_replace(out, kGoogle, "[REDACTED_GOOGLE_KEY]");
+        out = std::regex_replace(out, kSlack, "[REDACTED_SLACK_TOKEN]");
+        out = std::regex_replace(out, kKv, "$1[REDACTED]");
+    } catch (const std::regex_error&) {
+        // Keep already-redacted output rather than crashing the host process
+    }
     return out;
 }
 
