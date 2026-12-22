@@ -32,20 +32,33 @@ std::vector<std::string> CollectSafeTopLevelWorkspaceEntries(const std::filesyst
         ".git", "node_modules", "build", "dist", "out", "__pycache__", ".venv", "venv", ".idea", ".vscode"
     };
 
-    for (const auto& entry : std::filesystem::directory_iterator(wsRoot, ec)) {
-        if (ec) break;
+    std::error_code itEc;
+    auto it = std::filesystem::directory_iterator(
+        wsRoot, std::filesystem::directory_options::skip_permission_denied, itEc);
+    const auto endIt = std::filesystem::directory_iterator();
+    while (!itEc && it != endIt) {
+        const auto& entry = *it;
         std::string name = entry.path().filename().u8string();
-        if (name.empty() || name[0] == '.') continue;
-        bool isDir = entry.is_directory(ec);
-        if (isDir) {
-            if (kSkipDirs.count(name) > 0) continue;
-            out.push_back(name + "/");
-        } else if (entry.is_regular_file(ec)) {
-            auto dec = SecurityPolicy::EvaluateExportPath(wsRoot, entry.path(), false, false);
-            if (!dec.allowed) continue;
-            out.push_back(name);
+        if (!name.empty() && name[0] != '.') {
+            std::error_code entryEc;
+            bool isDir = entry.is_directory(entryEc);
+            if (!entryEc && isDir) {
+                if (kSkipDirs.count(name) == 0) {
+                    out.push_back(name + "/");
+                }
+            } else if (!entryEc && entry.is_regular_file(entryEc) && !entryEc) {
+                auto dec = SecurityPolicy::EvaluateExportPath(wsRoot, entry.path(), false, false);
+                if (dec.allowed) {
+                    out.push_back(name);
+                }
+            }
+            if (out.size() >= 30) break;
         }
-        if (out.size() >= 30) break;
+        it.increment(itEc);
+        if (itEc) {
+            itEc.clear();
+            break;
+        }
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -56,6 +69,12 @@ std::string NormalizeBuiltInProfileId(const std::string& id) {
     if (id == "web-ai-limited-files") return "rpa-files";
     if (id == "web-ai-zip-bundle") return "rpa-zip";
     return id;
+}
+
+ProtocolFormat ResolveProfileProtocolFormat(const WebProfile& prof, const std::string& globalDefault) {
+    if (prof.protocolFormat == "md") return ProtocolFormat::Markdown;
+    if (prof.protocolFormat == "json") return ProtocolFormat::Json;
+    return ProtocolFormatFromString(globalDefault);
 }
 
 }  // namespace
@@ -76,6 +95,11 @@ bool HostTurnRequest::FromJson(const Json& j, HostTurnRequest& out, std::string*
         bool ok = false;
         auto m = ContextSyncModeFromString(j.getString("force_sync_mode"), &ok);
         if (ok) out.forceSyncMode = m;
+    }
+    if (j.has("force_protocol_format") && j.get("force_protocol_format")->isString()) {
+        bool ok = false;
+        auto f = ProtocolFormatFromString(j.getString("force_protocol_format"), &ok);
+        if (ok) out.forceProtocolFormat = f;
     }
 
     if (const Json* tools = j.get("tools"); tools && tools->isArray()) {
@@ -256,6 +280,7 @@ bool RelayEngine::init(const std::filesystem::path& dataRoot, std::string* err) 
 
     // Seed default UI settings if absent.
     if (store_.getSetting("language").empty()) store_.setSetting("language", "zh");
+    if (store_.getSetting("protocol_format").empty()) store_.setSetting("protocol_format", "json");
     if (store_.getSetting("theme_mode").empty()) store_.setSetting("theme_mode", "system");
     if (store_.getSetting("theme_seed").empty()) store_.setSetting("theme_seed", "#3f51b5");  // Indigo default (D5)
     if (store_.getSetting("auto_read_clipboard").empty()) store_.setSetting("auto_read_clipboard", "false");
@@ -361,6 +386,8 @@ bool RelayEngine::rebuildTurnPromptAndPackage(SessionRecord& session, TurnRecord
         effectiveSync = ContextSyncMode::Full;
     }
     turn.syncMode = effectiveSync;
+    ProtocolFormat effectiveProto = req.forceProtocolFormat.value_or(session.protocolFormat);
+    turn.protocolFormat = effectiveProto;
 
     // Step 1: Package candidate export files (Mode A / B / C)
     PackageFilesRequest pkgReq;
@@ -368,8 +395,9 @@ bool RelayEngine::rebuildTurnPromptAndPackage(SessionRecord& session, TurnRecord
     pkgReq.turnNumber = turn.turnNumber;
     pkgReq.syncMode = effectiveSync;
     pkgReq.profile = prof;
+    std::error_code cwdEc;
     pkgReq.workspaceRoot = session.workspaceRoot.empty()
-                               ? std::filesystem::current_path()
+                               ? std::filesystem::current_path(cwdEc)
                                : std::filesystem::u8path(session.workspaceRoot);
     pkgReq.turnRequestDir = reqDir;
     pkgReq.sessionContextJson = session.toJson();
@@ -391,6 +419,7 @@ bool RelayEngine::rebuildTurnPromptAndPackage(SessionRecord& session, TurnRecord
     pbi.previouslySentMessageCount = static_cast<size_t>(std::max(0, session.sentMessageCount));
     pbi.checkpoint = buildLocalCheckpoint(session, req);
     pbi.language = store_.getSetting("language", "zh");
+    pbi.protocolFormat = effectiveProto;
     if ((isFirstInWebChat || effectiveSync == ContextSyncMode::Full || effectiveSync == ContextSyncMode::Checkpoint)
         && !session.workspaceRoot.empty()) {
         pbi.workspaceTopEntries = CollectSafeTopLevelWorkspaceEntries(std::filesystem::u8path(session.workspaceRoot));
@@ -428,18 +457,20 @@ bool RelayEngine::rebuildTurnPromptAndPackage(SessionRecord& session, TurnRecord
         turn.status = "WAITING_USER_REPLY";
     }
 
-    // Record sent file hashes on export.
-    for (const auto& kv : packaged.sentHashes) {
-        store_.setSessionFileHash(session.sessionId, kv.first, kv.second);
-    }
-
-    return true;
+    // NOTE: Do NOT commit session_file_hashes or session.sentMessageCount here!
+    // Committing only when the turn reaches READY ensures live format/mode rebuilds
+    // and turn cancellations stay 100% idempotent without duplicating history or dropping files.
+    return packaged.ok;
 }
 
 TurnRecord RelayEngine::createHostTurn(const HostTurnRequest& req, std::string* err) {
     TurnRecord turn;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (shuttingDown_ || !store_.isOpen()) {
+            if (err) *err = "relay engine store is not open";
+            return turn;
+        }
         std::string now = CurrentIso8601Utc();
 
         // 1. Find or create dedicated local Session bound 1-to-1 with host session.
@@ -456,6 +487,8 @@ TurnRecord RelayEngine::createHostTurn(const HostTurnRequest& req, std::string* 
                 if (session.profileId != normalizedProfileId) {
                     // Switching web model/profile forces Full Sync so new model never assumes prior chat context!
                     session.profileId = normalizedProfileId;
+                    WebProfile newProf = store_.getProfile(normalizedProfileId).value_or(WebProfile::Default());
+                    session.protocolFormat = ResolveProfileProtocolFormat(newProf, store_.getSetting("protocol_format", "json"));
                     session.contextMode = ContextSyncMode::Full;
                     session.webChatEpoch += 1;
                     session.sentMessageCount = 0;
@@ -473,6 +506,7 @@ TurnRecord RelayEngine::createHostTurn(const HostTurnRequest& req, std::string* 
             session.workspaceRoot = req.workspaceRoot;
             WebProfile prof = store_.getProfile(session.profileId).value_or(WebProfile::Default());
             session.contextMode = prof.defaultContextMode;
+            session.protocolFormat = ResolveProfileProtocolFormat(prof, store_.getSetting("protocol_format", "json"));
             session.webChatEpoch = 1;
             session.sentMessageCount = 0;
             session.currentTurn = 0;
@@ -504,20 +538,20 @@ TurnRecord RelayEngine::createHostTurn(const HostTurnRequest& req, std::string* 
 
         rebuildTurnPromptAndPackage(session, turn, req);
 
-        // Remember how many messages have now been transmitted to this web chat epoch.
-        session.sentMessageCount = static_cast<int>(req.messages.size());
-        // After an initial Full Sync, subsequent turns in the same web chat default back to Delta unless configured otherwise.
-        WebProfile prof = store_.getProfile(session.profileId).value_or(WebProfile::Default());
-        if (session.contextMode == ContextSyncMode::Full && prof.defaultContextMode == ContextSyncMode::Delta) {
-            session.contextMode = ContextSyncMode::Delta;
+        std::string sessErr, turnErr;
+        if (!store_.upsertSession(session, &sessErr)) {
+            if (err) *err = sessErr.empty() ? "failed persisting session" : sessErr;
+            return turn;
         }
-
-        store_.upsertSession(session, err);
-        store_.upsertTurn(turn, err);
+        if (!store_.upsertTurn(turn, &turnErr)) {
+            if (err) *err = turnErr.empty() ? "failed persisting turn" : turnErr;
+            return turn;
+        }
 
         Json det = Json::MakeObject();
         det["turn_number"] = turn.turnNumber;
         det["sync_mode"] = ContextSyncModeToString(turn.syncMode);
+        det["protocol_format"] = ProtocolFormatToString(turn.protocolFormat);
         det["status"] = turn.status;
         det["tools_count"] = static_cast<int>(req.tools.size());
         store_.appendAuditLog(session.sessionId, turn.turnId, "TURN_CREATED", det);
@@ -634,6 +668,7 @@ TurnExpectation RelayEngine::buildTurnExpectation(const TurnRecord& turn) {
     exp.toolManifestVersion = turn.toolManifestVersion;
     exp.committedCallIds = store_.getSessionCommittedCallIds(turn.sessionId);
     exp.language = store_.getSetting("language", "zh");
+    exp.protocolFormat = turn.protocolFormat;
 
     HostTurnRequest req;
     if (HostTurnRequest::FromJson(turn.requestJson, req)) {
@@ -748,29 +783,14 @@ TurnSubmitResult RelayEngine::submitUserReply(const std::string& turnId, const s
             goto done;
         }
 
-        // All checks passed! Record committed call IDs atomically to guarantee single-execution idempotency.
+        // All checks passed! Record committed call IDs and READY turn atomically in one SQLite transaction.
+        std::vector<CommittedCallInsert> callsToCommit;
         if (res.validation.envelope.type == EnvelopeType::ToolCalls) {
             std::map<std::string, bool> toolSideEffects;
             for (const auto& td : exp.tools) toolSideEffects[td.name] = td.hasSideEffects;
             for (const auto& c : res.validation.envelope.calls) {
                 bool sideFx = toolSideEffects.count(c.name) ? toolSideEffects[c.name] : true;
-                std::string callErr;
-                if (!store_.recordCommittedCall(c.id, t.sessionId, t.turnId, c.name, c.rawArgumentsJson, sideFx, &callErr)) {
-                    t.status = "NEED_REPAIR";
-                    t.errorCode = "DUPLICATE_CALL_ID";
-                    t.errorMessage = "Call ID already committed: " + c.id;
-                    t.updatedAt = CurrentIso8601Utc();
-                    store_.upsertTurn(t);
-                    Json dupDet = Json::MakeObject();
-                    dupDet["call_id"] = c.id;
-                    dupDet["db_error"] = callErr;
-                    store_.appendAuditLog(t.sessionId, t.turnId, "DUPLICATE_CALL_ID", dupDet);
-                    res.ok = false;
-                    res.errorCode = t.errorCode;
-                    res.errorMessage = t.errorMessage;
-                    res.turn = t;
-                    goto done;
-                }
+                callsToCommit.push_back({c.id, t.sessionId, t.turnId, c.name, c.rawArgumentsJson, sideFx});
             }
         }
 
@@ -780,7 +800,60 @@ TurnSubmitResult RelayEngine::submitUserReply(const std::string& turnId, const s
         t.errorMessage.clear();
         t.retryPrompt.clear();
         t.updatedAt = CurrentIso8601Utc();
-        store_.upsertTurn(t);
+
+        std::string failedCallId;
+        std::string commitErr;
+        if (!store_.commitTurnWithCalls(t, callsToCommit, &failedCallId, &commitErr)) {
+            t.committed = false;
+            t.status = "NEED_REPAIR";
+            t.errorCode = failedCallId.empty() ? "STORE_ERROR" : "DUPLICATE_CALL_ID";
+            t.errorMessage = failedCallId.empty()
+                                 ? ("Failed committing turn: " + commitErr)
+                                 : ("Call ID already committed: " + failedCallId);
+            t.updatedAt = CurrentIso8601Utc();
+            store_.upsertTurn(t);
+            Json dupDet = Json::MakeObject();
+            if (!failedCallId.empty()) dupDet["call_id"] = failedCallId;
+            dupDet["db_error"] = commitErr;
+            store_.appendAuditLog(t.sessionId, t.turnId, t.errorCode, dupDet);
+            res.ok = false;
+            res.errorCode = t.errorCode;
+            res.errorMessage = t.errorMessage;
+            res.turn = t;
+            goto done;
+        }
+
+        // Now that the turn is durably committed, advance session.sentMessageCount,
+        // transition Full -> Delta when appropriate, and record delivered export file hashes!
+        if (auto sessOpt = store_.getSession(t.sessionId); sessOpt.has_value()) {
+            SessionRecord s = *sessOpt;
+            if (t.requestJson.isObject()) {
+                if (const Json* msgs = t.requestJson.get("messages"); msgs && msgs->isArray()) {
+                    s.sentMessageCount = static_cast<int>(msgs->asArray().size());
+                }
+            }
+            WebProfile prof = store_.getProfile(s.profileId).value_or(WebProfile::Default());
+            if (s.contextMode == ContextSyncMode::Full && prof.defaultContextMode == ContextSyncMode::Delta) {
+                s.contextMode = ContextSyncMode::Delta;
+            }
+            s.updatedAt = t.updatedAt;
+            store_.upsertSession(s);
+        }
+        if (t.manifestJson.isObject()) {
+            if (const Json* files = t.manifestJson.get("files"); files && files->isArray()) {
+                for (const auto& f : files->asArray()) {
+                    std::string tr = f.getString("transport");
+                    std::string rp = f.getString("relative_path");
+                    std::string sha = f.getString("sha256");
+                    if (!rp.empty() && !sha.empty()
+                        && (tr == "inline_text" || tr == "standalone_attachment"
+                            || tr == "aggregated_text" || tr == "zip_store"
+                            || tr == "skipped_unchanged")) {
+                        store_.setSessionFileHash(t.sessionId, rp, sha);
+                    }
+                }
+            }
+        }
 
         Json det = Json::MakeObject();
         det["type"] = EnvelopeTypeToString(res.validation.envelope.type);
@@ -801,6 +874,8 @@ done:
 TurnSubmitResult RelayEngine::rescanTurnArtifacts(const std::string& turnId) {
     std::string rawResp;
     bool canRevalidate = false;
+    bool didMutate = false;
+    TurnSubmitResult directResult;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto opt = store_.getTurn(turnId);
@@ -811,28 +886,41 @@ TurnSubmitResult RelayEngine::rescanTurnArtifacts(const std::string& turnId) {
             r.errorMessage = "Turn not found";
             return r;
         }
-        if (opt->status == "WAITING_ARTIFACTS" && !opt->rawResponse.empty()) {
+        // Never rescan or overwrite already committed/terminal turns (preserves declared artifact metadata & stops ZIP loops).
+        if (opt->committed || IsTerminalOrReadyForHost(opt->status)) {
+            directResult.ok = true;
+            directResult.turn = *opt;
+            return directResult;
+        }
+        const bool artifactRepairPending =
+            opt->status == "NEED_REPAIR"
+            && (opt->errorCode == "ARTIFACT_HASH_MISMATCH"
+                || opt->errorCode == "MISSING_ARTIFACTS"
+                || opt->errorCode.rfind("ZIP_", 0) == 0);
+        if ((opt->status == "WAITING_ARTIFACTS" || artifactRepairPending) && !opt->rawResponse.empty()) {
             rawResp = opt->rawResponse;
             canRevalidate = true;
         } else {
-            TurnSubmitResult r;
             auto respDir = ResponseImporter::TurnResponseDir(dataRoot_, opt->sessionId, opt->turnNumber);
-            r.artifactScan = ResponseImporter::ScanAndValidateArtifacts(respDir, {});
+            directResult.artifactScan = ResponseImporter::ScanAndValidateArtifacts(respDir, {});
             TurnRecord t = *opt;
-            t.artifactsJson = r.artifactScan.toJson();
+            t.artifactsJson = directResult.artifactScan.toJson();
             t.updatedAt = CurrentIso8601Utc();
             store_.upsertTurn(t);
-            r.ok = !r.artifactScan.hasSecurityError;
-            r.errorCode = r.artifactScan.errorCode;
-            r.errorMessage = r.artifactScan.errorMessage;
-            r.turn = t;
-            return r;
+            directResult.ok = !directResult.artifactScan.hasSecurityError;
+            directResult.errorCode = directResult.artifactScan.errorCode;
+            directResult.errorMessage = directResult.artifactScan.errorMessage;
+            directResult.turn = t;
+            didMutate = true;
         }
     }
     if (canRevalidate) {
         return submitUserReply(turnId, rawResp);
     }
-    return {};
+    if (didMutate) {
+        notifyAll();
+    }
+    return directResult;
 }
 
 bool RelayEngine::importTurnArtifactFile(const std::string& turnId,
@@ -880,6 +968,11 @@ bool RelayEngine::switchSessionContextMode(const std::string& sessionId, Context
             if (HostTurnRequest::FromJson(t.requestJson, req)) {
                 req.forceSyncMode = mode;
                 rebuildTurnPromptAndPackage(s, t, req);
+                t.errorCode.clear();
+                t.errorMessage.clear();
+                t.retryPrompt.clear();
+                t.artifactsJson = Json::MakeObject();
+                t.parsedResponseJson = Json::MakeObject();
                 t.updatedAt = CurrentIso8601Utc();
                 store_.upsertTurn(t);
             }
@@ -888,6 +981,46 @@ bool RelayEngine::switchSessionContextMode(const std::string& sessionId, Context
         Json det = Json::MakeObject();
         det["context_mode"] = ContextSyncModeToString(mode);
         store_.appendAuditLog(sessionId, "", "CONTEXT_MODE_SWITCHED", det);
+    }
+    if (ok) notifyAll();
+    return ok;
+}
+
+bool RelayEngine::switchSessionProtocolFormat(const std::string& sessionId, ProtocolFormat format, std::string* err) {
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto sOpt = store_.getSession(sessionId);
+        if (!sOpt.has_value()) {
+            if (err) *err = "session not found";
+            return false;
+        }
+        SessionRecord s = *sOpt;
+        s.protocolFormat = format;
+        s.updatedAt = CurrentIso8601Utc();
+
+        // Rebuild latest waiting turn prompt immediately in the newly selected protocol format.
+        auto turns = store_.listSessionTurns(sessionId);
+        if (!turns.empty() && IsWaitingForHuman(turns.back().status)) {
+            TurnRecord t = turns.back();
+            HostTurnRequest req;
+            if (HostTurnRequest::FromJson(t.requestJson, req)) {
+                req.forceSyncMode = t.syncMode;
+                req.forceProtocolFormat = format;
+                rebuildTurnPromptAndPackage(s, t, req);
+                t.errorCode.clear();
+                t.errorMessage.clear();
+                t.retryPrompt.clear();
+                t.artifactsJson = Json::MakeObject();
+                t.parsedResponseJson = Json::MakeObject();
+                t.updatedAt = CurrentIso8601Utc();
+                store_.upsertTurn(t);
+            }
+        }
+        ok = store_.upsertSession(s, err);
+        Json det = Json::MakeObject();
+        det["protocol_format"] = ProtocolFormatToString(format);
+        store_.appendAuditLog(sessionId, "", "PROTOCOL_FORMAT_SWITCHED", det);
     }
     if (ok) notifyAll();
     return ok;
@@ -916,6 +1049,11 @@ bool RelayEngine::switchSessionNewWebChat(const std::string& sessionId, std::str
             if (HostTurnRequest::FromJson(t.requestJson, req)) {
                 req.forceSyncMode = ContextSyncMode::Full;
                 rebuildTurnPromptAndPackage(s, t, req);
+                t.errorCode.clear();
+                t.errorMessage.clear();
+                t.retryPrompt.clear();
+                t.artifactsJson = Json::MakeObject();
+                t.parsedResponseJson = Json::MakeObject();
                 t.updatedAt = CurrentIso8601Utc();
                 store_.upsertTurn(t);
             }
@@ -944,6 +1082,8 @@ bool RelayEngine::switchSessionProfile(const std::string& sessionId, const std::
         }
         SessionRecord s = *sOpt;
         s.profileId = profileId;
+        WebProfile nextProf = store_.getProfile(profileId).value_or(WebProfile::Default());
+        s.protocolFormat = ResolveProfileProtocolFormat(nextProf, store_.getSetting("protocol_format", "json"));
         // Switching web AI model/profile automatically triggers Full Sync!
         s.webChatEpoch += 1;
         s.sentMessageCount = 0;
@@ -959,6 +1099,11 @@ bool RelayEngine::switchSessionProfile(const std::string& sessionId, const std::
                 req.profileId = profileId;
                 req.forceSyncMode = ContextSyncMode::Full;
                 rebuildTurnPromptAndPackage(s, t, req);
+                t.errorCode.clear();
+                t.errorMessage.clear();
+                t.retryPrompt.clear();
+                t.artifactsJson = Json::MakeObject();
+                t.parsedResponseJson = Json::MakeObject();
                 t.updatedAt = CurrentIso8601Utc();
                 store_.upsertTurn(t);
             }
@@ -1051,6 +1196,10 @@ bool RelayEngine::deleteProfile(const std::string& profileId, std::string* err) 
     bool ok = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (profileId == "rpa-text" || profileId == "rpa-files" || profileId == "rpa-zip" || profileId == "rpa-smart") {
+            if (err) *err = "cannot delete built-in preset profile";
+            return false;
+        }
         if (store_.listProfiles().size() <= 1) {
             if (err) *err = "cannot delete the last remaining web profile";
             return false;
@@ -1073,6 +1222,13 @@ bool RelayEngine::updateSettings(const Json& patch) {
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (const auto& kv : patch.asObject()) {
+            if (kv.first == "protocol_format") {
+                if (!kv.second.isString()) continue;
+                bool ok = false;
+                ProtocolFormat f = ProtocolFormatFromString(kv.second.asString(), &ok);
+                if (ok) store_.setSetting("protocol_format", ProtocolFormatToString(f));
+                continue;
+            }
             if (kv.second.isString()) store_.setSetting(kv.first, kv.second.asString());
             else if (kv.second.isBool()) store_.setSetting(kv.first, kv.second.asBool() ? "true" : "false");
             else if (kv.second.isNumber()) store_.setSetting(kv.first, std::to_string(kv.second.asInt()));

@@ -51,9 +51,15 @@ bool IsAllowedHiddenFile(const std::string& lowerName) {
 bool IsWindowsReservedName(const std::string& seg) {
     auto dot = seg.find('.');
     std::string base = Lower(dot == std::string::npos ? seg : seg.substr(0, dot));
-    if (base == "con" || base == "prn" || base == "aux" || base == "nul") return true;
+    while (!base.empty() && (base.back() == ' ' || base.back() == '\t')) {
+        base.pop_back();
+    }
+    if (base == "con" || base == "prn" || base == "aux" || base == "nul"
+        || base == "conin$" || base == "conout$") {
+        return true;
+    }
     if (base.size() == 4 && (StartsWith(base, "com") || StartsWith(base, "lpt"))
-        && base[3] >= '1' && base[3] <= '9') {
+        && base[3] >= '0' && base[3] <= '9') {
         return true;
     }
     return false;
@@ -63,6 +69,7 @@ void RedactPemBlocksLinear(std::string& s) {
     constexpr const char* kBegin = "-----BEGIN ";
     constexpr const char* kKeyEnd = "PRIVATE KEY-----";
     constexpr const char* kEnd = "-----END ";
+    static constexpr const char* kReplacement = "[REDACTED_PRIVATE_KEY]";
     size_t pos = 0;
     while ((pos = s.find(kBegin, pos)) != std::string::npos) {
         size_t lineEnd = s.find('\n', pos);
@@ -73,7 +80,18 @@ void RedactPemBlocksLinear(std::string& s) {
         }
         size_t headerDone = keyTag + 16;
         size_t endStart = s.find(kEnd, headerDone);
-        if (endStart == std::string::npos) break;
+        if (endStart == std::string::npos) {
+            // Truncated PEM private key (e.g. cut off by log truncation): still redact key body.
+            size_t replaceEnd = headerDone;
+            while (replaceEnd < s.size()) {
+                char c = s[replaceEnd];
+                if (c == '"' || c == '}') break;
+                ++replaceEnd;
+            }
+            s.replace(pos, replaceEnd - pos, kReplacement);
+            pos += std::char_traits<char>::length(kReplacement);
+            continue;
+        }
         size_t endLineEnd = s.find('\n', endStart);
         size_t endKeyTag = s.find(kKeyEnd, endStart + 9);
         if (endKeyTag == std::string::npos || (endLineEnd != std::string::npos && endKeyTag > endLineEnd)
@@ -82,7 +100,6 @@ void RedactPemBlocksLinear(std::string& s) {
             continue;
         }
         size_t replaceEnd = endKeyTag + 16;
-        static constexpr const char* kReplacement = "[REDACTED_PRIVATE_KEY]";
         s.replace(pos, replaceEnd - pos, kReplacement);
         pos += std::char_traits<char>::length(kReplacement);
     }
@@ -154,14 +171,23 @@ ExportPolicyDecision SecurityPolicy::EvaluateExportPath(
         }
     }
 
-    // Also inspect full resolved path segments for user-home sensitive dirs even on explicit outside paths.
-    for (const auto& part : resolved) {
+    // Also inspect full resolved path segments for sensitive/hidden dirs even on explicit outside paths.
+    const auto resolvedParent = resolved.parent_path();
+    for (const auto& part : resolvedParent) {
         std::string lp = Lower(part.u8string());
-        if (lp == ".ssh" || lp == ".aws" || lp == ".gnupg" || lp == ".kube") {
+        if (lp == ".ssh" || lp == ".aws" || lp == ".gnupg" || lp == ".kube"
+            || (outsideWorkspace && (lp == ".git" || lp == ".rpa"))) {
             d.allowed = allowSensitiveOverride;
             d.requiresExplicitOverride = true;
             d.reasonCode = "SENSITIVE_HOME_DIR";
             d.reasonMessage = "user sensitive config directory blocked: " + part.u8string();
+            return d;
+        }
+        if (outsideWorkspace && lp.size() > 1 && lp[0] == '.' && lp != ".." && !IsAllowedHiddenFile(lp)) {
+            d.allowed = allowSensitiveOverride;
+            d.requiresExplicitOverride = true;
+            d.reasonCode = "HIDDEN_FILE_BLOCKED";
+            d.reasonMessage = "hidden directory outside workspace blocked: " + part.u8string();
             return d;
         }
     }
@@ -318,7 +344,7 @@ std::string SecurityPolicy::RedactSecretsForLog(const std::string& text) {
     static const std::regex kGh(R"(\b(?:(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}|github_pat_[A-Za-z0-9_]{16,})\b)");
     static const std::regex kGoogle(R"(\bAIza[0-9A-Za-z_-]{35}\b)");
     static const std::regex kSlack(R"(\bxox[baprs]-[A-Za-z0-9-]{10,}\b)");
-    static const std::regex kKv(R"(((?:api[_-]?key|password|passwd|secret|access[_-]?token|x-rpa-token)\s*[:=]\s*["']?)[^\s"',;}{]{6,})", std::regex::icase);
+    static const std::regex kKv(R"(((?:api[_-]?key|password|passwd|secret|access[_-]?token|x-rpa-token)["']?\s*[:=]\s*["']?)[^\s"',;}{\\]{6,})", std::regex::icase);
 
     try {
         out = std::regex_replace(out, kBearer, "$1[REDACTED]");

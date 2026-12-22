@@ -82,32 +82,67 @@ function isValidHttpUrl(raw: string): boolean {
 export class SmallModelClient {
   private readonly ownProviderId: string
   private llmService: DshLlmService | null
+  private callSeq = 0
+  private cachedDshModels: DshHostModelCandidate[] | null = null
+  private cachedDshModelsAt = 0
+  private inflightModelsList: Promise<DshHostModelCandidate[]> | null = null
+  private static readonly MODELS_CACHE_TTL_MS = 30000
 
   constructor(ownProviderId = 'rpa', llmService: DshLlmService | null = null) {
     this.ownProviderId = ownProviderId
     this.llmService = llmService
   }
 
-  setLlmService(llm: DshLlmService | null): void {
-    this.llmService = llm
+  private nextCallId(): string {
+    this.callSeq += 1
+    return `sm_${this.callSeq}`
   }
 
-  async listAvailableDshModels(): Promise<DshHostModelCandidate[]> {
+  setLlmService(llm: DshLlmService | null): void {
+    this.llmService = llm
+    this.cachedDshModels = null
+    this.cachedDshModelsAt = 0
+  }
+
+  async listAvailableDshModels(forceRefresh = false): Promise<DshHostModelCandidate[]> {
     const llm = this.llmService
     if (!llm || typeof llm.listProviders !== 'function' || typeof llm.listModels !== 'function') {
       return []
     }
-    const out: DshHostModelCandidate[] = []
-    let providers: Array<{ id: string; name: string }> = []
-    try {
-      providers = llm.listProviders() || []
-    } catch {
-      return []
+    const now = Date.now()
+    if (
+      !forceRefresh &&
+      this.cachedDshModels !== null &&
+      now - this.cachedDshModelsAt < SmallModelClient.MODELS_CACHE_TTL_MS
+    ) {
+      return this.cachedDshModels
     }
-    for (const p of providers) {
-      if (!p || !p.id || p.id === this.ownProviderId) continue
+    if (!forceRefresh && this.inflightModelsList) {
+      return this.inflightModelsList
+    }
+
+    const fetchAll = async (): Promise<DshHostModelCandidate[]> => {
+      const out: DshHostModelCandidate[] = []
+      let providers: Array<{ id: string; name: string }> = []
       try {
-        const models = (await llm.listModels(p.id)) || []
+        providers = llm.listProviders() || []
+      } catch {
+        return []
+      }
+      const eligible = providers.filter((p) => p && p.id && p.id !== this.ownProviderId)
+      const results = await Promise.allSettled(
+        eligible.map(async (p) => {
+          const timeoutPromise = new Promise<never>((_res, rej) => {
+            const tm = setTimeout(() => rej(new Error('listModels timeout')), 3000)
+            if (typeof tm.unref === 'function') tm.unref()
+          })
+          const models = (await Promise.race([Promise.resolve(llm.listModels(p.id)), timeoutPromise])) || []
+          return { provider: p, models }
+        }),
+      )
+      for (const r of results) {
+        if (r.status !== 'fulfilled') continue
+        const { provider: p, models } = r.value
         for (const m of models) {
           if (!m || !m.id) continue
           out.push({
@@ -117,12 +152,18 @@ export class SmallModelClient {
             name: m.name || m.id,
           })
         }
-      } catch {
-        // Skip providers whose catalog failed to load
       }
+      out.sort((a, b) => smallModelScore(b.id, b.name) - smallModelScore(a.id, a.name))
+      this.cachedDshModels = out
+      this.cachedDshModelsAt = Date.now()
+      return out
     }
-    out.sort((a, b) => smallModelScore(b.id, b.name) - smallModelScore(a.id, a.name))
-    return out
+
+    const task = fetchAll().finally(() => {
+      if (this.inflightModelsList === task) this.inflightModelsList = null
+    })
+    this.inflightModelsList = task
+    return task
   }
 
   async resolveBackend(cfg: SmartRouteConfig): Promise<{
@@ -336,7 +377,7 @@ export class SmallModelClient {
           textParts.push(chunk.text)
         } else if (chunk.type === 'tool-call-delta') {
           const cur = partialToolCalls.get(chunk.index) || {
-            id: chunk.id || `sm_${toolCalls.length + 1}`,
+            id: chunk.id || this.nextCallId(),
             name: chunk.name || '',
             args: '',
           }
@@ -349,8 +390,9 @@ export class SmallModelClient {
           if (blk.type === 'tool-call' && typeof blk.name === 'string') {
             const argsStr =
               typeof blk.arguments === 'string' ? blk.arguments : JSON.stringify(blk.arguments ?? {})
+            const partial = partialToolCalls.get(chunk.index)
             toolCalls.push({
-              id: typeof blk.id === 'string' && blk.id ? blk.id : `sm_${toolCalls.length + 1}`,
+              id: typeof blk.id === 'string' && blk.id ? blk.id : (partial?.id || this.nextCallId()),
               name: blk.name,
               arguments: argsStr,
             })
@@ -517,9 +559,10 @@ export class SmallModelClient {
       }
 
       const data = JSON.parse(rawText) as {
+        error?: { message?: string; code?: string; type?: string } | string
         choices?: Array<{
           message?: {
-            content?: string | null
+            content?: string | Array<{ type?: string; text?: string }> | null
             tool_calls?: Array<{
               id?: string
               function?: { name?: string; arguments?: string | Record<string, unknown> }
@@ -530,17 +573,59 @@ export class SmallModelClient {
         usage?: { prompt_tokens?: number; completion_tokens?: number }
       }
 
-      const choice = data.choices?.[0]
+      if (!data || typeof data !== 'object' || data.error) {
+        const errMsg =
+          typeof data?.error === 'string'
+            ? data.error
+            : (data?.error && typeof data.error === 'object' && typeof data.error.message === 'string'
+                ? data.error.message
+                : 'OpenAI-compatible endpoint returned an error payload')
+        return {
+          ok: false,
+          text: '',
+          toolCalls: [],
+          finishKind: 'error',
+          errorCode: 'OPENAI_API_ERROR',
+          errorMessage: errMsg,
+          inputTokens: 0,
+          outputTokens: 0,
+          backendLabel,
+        }
+      }
+
+      const choice = Array.isArray(data.choices) && data.choices.length > 0 ? data.choices[0] : undefined
       const msg = choice?.message
-      const text = typeof msg?.content === 'string' ? msg.content : ''
+      if (!choice || !msg || typeof msg !== 'object') {
+        return {
+          ok: false,
+          text: '',
+          toolCalls: [],
+          finishKind: 'error',
+          errorCode: 'INVALID_OPENAI_RESPONSE',
+          errorMessage: 'OpenAI-compatible response missing choices[0].message',
+          inputTokens: 0,
+          outputTokens: 0,
+          backendLabel,
+        }
+      }
+
+      let text = ''
+      if (typeof msg.content === 'string') {
+        text = msg.content
+      } else if (Array.isArray(msg.content)) {
+        text = msg.content
+          .filter((part) => part && typeof part === 'object' && typeof part.text === 'string')
+          .map((part) => part.text as string)
+          .join('')
+      }
       const toolCalls: SmallModelToolCall[] = []
-      for (const tc of msg?.tool_calls || []) {
+      for (const tc of msg.tool_calls || []) {
         const fn = tc?.function
         if (!fn || typeof fn.name !== 'string' || !fn.name) continue
         const argsStr =
           typeof fn.arguments === 'string' ? fn.arguments : JSON.stringify(fn.arguments ?? {})
         toolCalls.push({
-          id: typeof tc.id === 'string' && tc.id ? tc.id : `sm_${toolCalls.length + 1}`,
+          id: typeof tc.id === 'string' && tc.id ? tc.id : this.nextCallId(),
           name: fn.name,
           arguments: argsStr,
         })

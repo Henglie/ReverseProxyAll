@@ -74,7 +74,7 @@ export class RpaLlmAdapter {
     this.client = opts.client ?? new RpaLocalClient(opts)
     this.smartRouter = opts.smartRouter ?? null
     this.providerId = opts.providerId || 'rpa'
-    this.providerName = opts.providerName || 'Reverse Proxy All (RPA)'
+    this.providerName = opts.providerName || '反代一切 (RPA)'
     this.pollIntervalMs = Math.max(500, Math.min(25000, opts.pollIntervalMs ?? 20000))
     this.resolveWorkspaceRoot = opts.resolveWorkspaceRoot ?? (() => process.cwd())
   }
@@ -131,6 +131,10 @@ export class RpaLlmAdapter {
           id: m.id,
           name: m.name,
           description: m.description,
+          context: {
+            contextWindow: m.context_window ?? 128000,
+            maxOutputTokens: m.max_output_tokens ?? 16384,
+          },
           inputModalities: m.input_modalities ?? ['text'],
         }))
       }
@@ -142,6 +146,7 @@ export class RpaLlmAdapter {
       id: m.id,
       name: m.name,
       description: m.description,
+      context: { contextWindow: 128000, maxOutputTokens: 16384 },
       inputModalities: ['text'],
     }))
   }
@@ -157,7 +162,10 @@ export class RpaLlmAdapter {
           id: hit.id,
           name: hit.name,
           description: hit.description,
-          context: { contextWindow: hit.context_window ?? 128000 },
+          context: {
+            contextWindow: hit.context_window ?? 128000,
+            maxOutputTokens: hit.max_output_tokens ?? 16384,
+          },
           inputModalities: hit.input_modalities ?? ['text'],
         }
       }
@@ -170,7 +178,7 @@ export class RpaLlmAdapter {
       id: fb?.id ?? targetId,
       name: fb?.name ?? targetId,
       description: fb?.description,
-      context: { contextWindow: 128000 },
+      context: { contextWindow: 128000, maxOutputTokens: 16384 },
       inputModalities: ['text'],
     }
   }
@@ -186,33 +194,37 @@ export class RpaLlmAdapter {
     const purpose = String(options.purpose || '').toLowerCase()
     const toolCount = Array.isArray(options.tools) ? options.tools.length : 0
 
-    // Flatten message text to detect DSH's internal title-generation call even when `purpose` is omitted.
-    let firstText = ''
+    // Inspect individual message blocks so a leading context block never hides DSH's title-generation call.
+    const textBlocks: string[] = []
     for (const m of options.messages ?? []) {
+      if (!m || typeof m !== 'object') continue
       if (typeof m.content === 'string') {
-        firstText += m.content + '\n'
+        textBlocks.push(m.content)
       } else if (Array.isArray(m.content)) {
         for (const b of m.content) {
           if (b && typeof b === 'object' && b.type === 'text' && typeof b.text === 'string') {
-            firstText += b.text + '\n'
+            textBlocks.push(b.text)
           }
         }
       }
     }
-    const trimmed = firstText.trim()
+    const titlePrefix = 'Generate the session title from this JSON array'
+    const matchedBlock = textBlocks.find((tb) => tb.trim().startsWith(titlePrefix))
     const isTitlePrompt =
       purpose === 'title' ||
       purpose.includes('title') ||
-      (toolCount === 0 && trimmed.startsWith('Generate the session title from this JSON array'))
+      (toolCount === 0 && Boolean(matchedBlock))
 
     if (!isTitlePrompt) return null
 
-    // Extract human text cleanly from JSON array payload if present.
+    const trimmed = (matchedBlock || textBlocks.join('\n')).trim()
+    // Extract human text cleanly from JSON array payload even when followed by trailing instructions after `]`.
     let seed = ''
-    const arrIdx = trimmed.indexOf('[')
-    if (arrIdx >= 0) {
+    const arrStart = trimmed.indexOf('[')
+    const arrEnd = trimmed.lastIndexOf(']')
+    if (arrStart >= 0 && arrEnd > arrStart) {
       try {
-        const parsed = JSON.parse(trimmed.slice(arrIdx)) as Array<{ text?: string }>
+        const parsed = JSON.parse(trimmed.slice(arrStart, arrEnd + 1)) as Array<{ text?: string }>
         if (Array.isArray(parsed) && parsed.length > 0 && typeof parsed[0]?.text === 'string') {
           seed = parsed[0].text.trim()
         }
@@ -279,10 +291,14 @@ export class RpaLlmAdapter {
       }
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })
+    if (options.signal?.aborted) {
+      await this.client.cancelTurn(turnId, 'Aborted by DSH host signal')
+    }
 
     try {
       while (true) {
         if (options.signal?.aborted) {
+          await this.client.cancelTurn(turnId, 'Aborted by DSH host signal')
           yield {
             type: 'finish',
             reason: {
@@ -301,11 +317,12 @@ export class RpaLlmAdapter {
           polled.status === 'DESYNCED'
         ) {
           const { chunks, isFinalStop } = rpaTurnToDshChunks(polled)
-          for (const chunk of chunks) {
-            yield chunk
-          }
+          // Mark dispatched BEFORE yielding chunks so consumers that `break` on `finish` never skip it!
           if (polled.status === 'READY') {
             await this.client.markDispatched(turnId, isFinalStop)
+          }
+          for (const chunk of chunks) {
+            yield chunk
           }
           return
         }

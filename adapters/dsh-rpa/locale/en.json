@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "RPA",
+    "description": "Human-in-the-loop LLM relay plugin for DeepSeek Harness (DSH) with dual protocols, smart router, safe file export, and configurable model context limits."
+  }
+}

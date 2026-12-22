@@ -73,6 +73,19 @@ function readUiAsset(filename: string): string | null {
   return null
 }
 
+function readUiBinaryAsset(filename: string): Buffer | null {
+  const candidates = [
+    path.join(distDir, 'ui', filename),
+    path.resolve(distDir, '..', 'ui', filename),
+  ]
+  for (const p of candidates) {
+    if (fs.existsSync(p)) {
+      return fs.readFileSync(p)
+    }
+  }
+  return null
+}
+
 function readRequestBody(req: DshHttpRequest): Promise<string> {
   return new Promise((resolve, reject) => {
     if (typeof req.on !== 'function') {
@@ -105,16 +118,19 @@ function readRequestBody(req: DshHttpRequest): Promise<string> {
   })
 }
 
-function sendResponse(res: DshHttpResponse, status: number, contentType: string, body: string): void {
+function sendResponse(res: DshHttpResponse, status: number, contentType: string, body: string | Uint8Array): void {
   res.statusCode = status
+  const byteLen = typeof body === 'string' ? Buffer.byteLength(body, 'utf8') : body.byteLength
   if (typeof res.writeHead === 'function') {
     res.writeHead(status, {
       'Content-Type': contentType,
+      'Content-Length': String(byteLen),
       'Cache-Control': 'no-store',
       'X-Content-Type-Options': 'nosniff',
     })
   } else if (typeof res.setHeader === 'function') {
     res.setHeader('Content-Type', contentType)
+    res.setHeader('Content-Length', String(byteLen))
     res.setHeader('Cache-Control', 'no-store')
     res.setHeader('X-Content-Type-Options', 'nosniff')
   }
@@ -240,26 +256,27 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
     )
   }
 
-  // 2. Initialize shared in-process C++17 native engine (or HTTP fallback if forced).
+  // 2. Initialize shared in-process C++17 native engine (falling back cleanly to HTTP if native init fails).
   const forceHttp = Boolean(config.forceHttp || process.env.RPA_FORCE_HTTP === '1')
-  const nativeBridge = forceHttp
-    ? null
-    : new RpaNativeBridge({ dataDir: config.dataDir, addonPath: config.addonPath })
+  let readyNativeBridge: RpaNativeBridge | undefined
+  if (!forceHttp) {
+    const candidateBridge = new RpaNativeBridge({ dataDir: config.dataDir, addonPath: config.addonPath })
+    if (candidateBridge.isAvailable()) {
+      try {
+        candidateBridge.ensureReady()
+        readyNativeBridge = candidateBridge
+      } catch (err) {
+        root.logger?.warn?.(`[dsh-rpa] Failed pre-initializing rpa_core.node, falling back to HTTP: ${String(err)}`)
+      }
+    }
+  }
   const sharedClient = new RpaLocalClient({
     dataDir: config.dataDir,
     pollIntervalMs: config.pollIntervalMs,
-    forceHttp,
+    forceHttp: forceHttp || !readyNativeBridge,
     addonPath: config.addonPath,
-    nativeBridge: nativeBridge && nativeBridge.isAvailable() ? nativeBridge : undefined,
+    nativeBridge: readyNativeBridge,
   })
-
-  if (sharedClient.isInProcess()) {
-    try {
-      sharedClient.getBridge()?.ensureReady()
-    } catch (err) {
-      root.logger?.warn?.(`[dsh-rpa] Failed pre-initializing rpa_core.node: ${String(err)}`)
-    }
-  }
 
   registerDisposer(() => {
     sharedClient.getBridge()?.shutdown()
@@ -277,7 +294,7 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
     smallModelClient.setLlmService(ctx.llm)
     const adapterOpts: RpaAdapterOptions = {
       providerId,
-      providerName: config.providerName || 'Reverse Proxy All (RPA)',
+      providerName: config.providerName || '反代一切 (RPA)',
       dataDir: config.dataDir,
       pollIntervalMs: config.pollIntervalMs,
       client: sharedClient,
@@ -366,6 +383,15 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
       sendResponse(res, 200, 'text/css; charset=utf-8', css)
     })
 
+    registerGuarded('/dsh-rpa/icon.png', (_req, res) => {
+      const png = readUiBinaryAsset('icon.png')
+      if (png === null) {
+        sendResponse(res, 404, 'text/plain; charset=utf-8', 'icon.png not found')
+        return
+      }
+      sendResponse(res, 200, 'image/png', png)
+    })
+
     registerGuarded('/dsh-rpa/dashboard.json', async (_req, res) => {
       const resp = await sharedClient.rawRequest('GET', '/api/v1/dashboard')
       if (resp.status >= 200 && resp.status < 300) {
@@ -396,7 +422,12 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
         const raw = await readRequestBody(req)
         let patch: SmartRouteConfigPatch
         try {
-          patch = JSON.parse(raw || '{}') as SmartRouteConfigPatch
+          const parsed = JSON.parse(raw || '{}')
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Expected JSON object' }))
+            return
+          }
+          patch = parsed as SmartRouteConfigPatch
         } catch {
           sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid JSON' }))
           return
@@ -418,7 +449,7 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
     })
 
     registerGuarded('/dsh-rpa/smart-models', async (_req, res) => {
-      const models = await smallModelClient.listAvailableDshModels()
+      const models = await smallModelClient.listAvailableDshModels(true)
       sendResponse(res, 200, 'application/json; charset=utf-8', JSON.stringify({ ok: true, models }))
     })
 
@@ -431,7 +462,12 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
       let overridePatch: SmartRouteConfigPatch = {}
       if (raw.trim()) {
         try {
-          overridePatch = JSON.parse(raw) as SmartRouteConfigPatch
+          const parsed = JSON.parse(raw)
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Expected JSON object' }))
+            return
+          }
+          overridePatch = parsed as SmartRouteConfigPatch
         } catch {
           sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid JSON' }))
           return
@@ -466,8 +502,10 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
       let hostSessionId = ''
       if (raw.trim()) {
         try {
-          const obj = JSON.parse(raw) as { hostSessionId?: string }
-          hostSessionId = typeof obj.hostSessionId === 'string' ? obj.hostSessionId : ''
+          const obj = JSON.parse(raw) as { hostSessionId?: string } | null
+          if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+            hostSessionId = typeof obj.hostSessionId === 'string' ? obj.hostSessionId : ''
+          }
         } catch {
           // ignore
         }
@@ -484,7 +522,12 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
       const raw = await readRequestBody(req)
       let envelope: { method?: string; path?: string; body?: unknown }
       try {
-        envelope = JSON.parse(raw || '{}') as typeof envelope
+        const parsed = JSON.parse(raw || '{}')
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Expected RPC JSON object' }))
+          return
+        }
+        envelope = parsed as typeof envelope
       } catch {
         sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid RPC JSON' }))
         return
@@ -495,19 +538,40 @@ export function apply(root: DshPluginContext, config: Config = {}): void {
         sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid RPC method or path' }))
         return
       }
-      // Never allow blocking poll over synchronous RPC endpoint
-      if (apiPath.includes('/poll')) {
-        sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Blocking poll not permitted on UI RPC' }))
+      // Decode path segments safely before checking forbidden /poll or traversal (blocks /%70oll bypass!)
+      const pathWithoutQuery = apiPath.split('?')[0]
+      let decodedPath = ''
+      try {
+        decodedPath = decodeURIComponent(pathWithoutQuery)
+      } catch {
+        sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Malformed URL encoding in RPC path' }))
+        return
+      }
+      if (
+        decodedPath.includes('/poll') ||
+        decodedPath.includes('..') ||
+        decodedPath.includes('\0') ||
+        apiPath.includes('/poll')
+      ) {
+        sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Blocking poll or traversal not permitted on UI RPC' }))
         return
       }
       // Intercept reply submissions so `rpa-smart` turns benefit from optional small-model protocol translation
-      const replyMatch = method === 'POST' ? /^\/api\/v1\/turns\/([^/]+)\/reply$/.exec(apiPath) : null
-      if (replyMatch && envelope.body && typeof envelope.body === 'object') {
-        const rawReplyText = String((envelope.body as { raw_text?: unknown }).raw_text ?? '')
-        const turnId = decodeURIComponent(replyMatch[1])
-        const resp = await smartRouter.submitReplyWithOptionalTranslation(turnId, rawReplyText)
-        sendResponse(res, resp.status, resp.contentType, resp.body)
-        return
+      const replyMatch = method === 'POST' ? /^\/api\/v1\/turns\/([^/]+)\/reply$/.exec(pathWithoutQuery) : null
+      if (replyMatch && envelope.body && typeof envelope.body === 'object' && !Array.isArray(envelope.body)) {
+        const rawField = (envelope.body as { raw_text?: unknown }).raw_text
+        if (typeof rawField === 'string') {
+          let turnId = ''
+          try {
+            turnId = decodeURIComponent(replyMatch[1])
+          } catch {
+            sendResponse(res, 400, 'application/json; charset=utf-8', JSON.stringify({ ok: false, error: 'Invalid turnId encoding' }))
+            return
+          }
+          const resp = await smartRouter.submitReplyWithOptionalTranslation(turnId, rawField)
+          sendResponse(res, resp.status, resp.contentType, resp.body)
+          return
+        }
       }
       const bodyStr = envelope.body !== undefined ? JSON.stringify(envelope.body) : ''
       const resp = await sharedClient.rawRequest(method, apiPath, bodyStr)

@@ -25,6 +25,11 @@ enum class ContextSyncMode {
     Checkpoint
 };
 
+enum class ProtocolFormat {
+    Json,
+    Markdown
+};
+
 struct WebProfile {
     std::string id = "rpa-text";
     std::string displayName = "Custom Web AI";
@@ -49,9 +54,13 @@ struct WebProfile {
     ContextSyncMode defaultContextMode = ContextSyncMode::Delta;
     bool allowCheckpoint = true;
     int contextWindowEstimate = 128000;
+    int maxOutputTokens = 16384;
 
     // Repair mode ("pure" in v0.0.1/0.1.0)
     std::string repairMode = "pure";
+
+    // Protocol wire format preference: "inherit" (use global default "json"), "json", or "md"
+    std::string protocolFormat = "inherit";
 
     // Security defaults
     bool requireExportConfirmation = true;
@@ -69,5 +78,8 @@ std::string ContextSyncModeToString(ContextSyncMode m);
 ContextSyncMode ContextSyncModeFromString(const std::string& s, bool* ok = nullptr);
 std::string ZipPromptPlacementToString(ZipPromptPlacement p);
 ZipPromptPlacement ZipPromptPlacementFromString(const std::string& s, bool* ok = nullptr);
+std::string ProtocolFormatToString(ProtocolFormat f);
+ProtocolFormat ProtocolFormatFromString(const std::string& s, bool* ok = nullptr);
+std::string NormalizeProfileProtocolFormat(const std::string& s, bool* ok = nullptr);
 
 }  // namespace rpa

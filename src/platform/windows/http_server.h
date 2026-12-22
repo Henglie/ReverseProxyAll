@@ -1,10 +1,13 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 
@@ -56,13 +59,17 @@ private:
     bool validateAuthToken(const HttpRequest& req) const;
     HttpResponse serveStaticFile(const std::string& urlPath) const;
 
-    uintptr_t listenSock_ = static_cast<uintptr_t>(~0ULL);
+    std::atomic<uintptr_t> listenSock_{static_cast<uintptr_t>(~0ULL)};
     std::atomic<uint16_t> port_{0};
     std::atomic<bool> running_{false};
     std::string authToken_;
     std::filesystem::path staticUiRoot_;
     Handler apiHandler_;
     std::thread acceptThread_;
+    std::mutex clientsMu_;
+    std::condition_variable clientsCv_;
+    std::set<uintptr_t> activeClientSocks_;
+    size_t activeClientThreads_ = 0;
     bool wsaInitialized_ = false;
 };
 

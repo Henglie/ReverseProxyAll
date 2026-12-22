@@ -14,25 +14,49 @@ const READ_ONLY_TOOL_NAMES = new Set([
   'read_image',
 ])
 
-function extractTextAndMeta(msg: RequestMessage): {
+function extractTextAndMeta(
+  msg: RequestMessage,
+  sanitizeUserBlocks = false,
+): {
   text: string
   toolCalls: Array<{ id: string; name: string; arguments: string }>
   attachedFiles: string[]
   attachedImages: string[]
+  detectedCwd?: string
 } {
   if (typeof msg.content === 'string') {
+    if (sanitizeUserBlocks) {
+      const san = sanitizeHostInjectedUserText(msg.content)
+      return {
+        text: san.keep ? san.cleaned : '',
+        toolCalls: [],
+        attachedFiles: [],
+        attachedImages: [],
+        detectedCwd: san.detectedCwd,
+      }
+    }
     return { text: msg.content, toolCalls: [], attachedFiles: [], attachedImages: [] }
+  }
+  if (!Array.isArray(msg.content)) {
+    return { text: '', toolCalls: [], attachedFiles: [], attachedImages: [] }
   }
   const parts: string[] = []
   const toolCalls: Array<{ id: string; name: string; arguments: string }> = []
   const attachedFiles: string[] = []
   const attachedImages: string[] = []
+  let detectedCwd: string | undefined
 
   for (const raw of msg.content) {
     const block = raw as ContentBlock & Record<string, unknown>
     if (!block || typeof block !== 'object') continue
     if (block.type === 'text' && typeof block.text === 'string') {
-      parts.push(block.text)
+      if (sanitizeUserBlocks) {
+        const san = sanitizeHostInjectedUserText(block.text)
+        if (san.detectedCwd) detectedCwd = san.detectedCwd
+        if (san.keep) parts.push(san.cleaned)
+      } else {
+        parts.push(block.text)
+      }
     } else if (block.type === 'reasoning' && typeof block.text === 'string') {
       parts.push(`[Reasoning]\n${block.text}`)
     } else if (block.type === 'tool-call') {
@@ -74,6 +98,7 @@ function extractTextAndMeta(msg: RequestMessage): {
     toolCalls,
     attachedFiles,
     attachedImages,
+    detectedCwd,
   }
 }
 
@@ -110,14 +135,19 @@ export function serializeDshOptionsToRpaRequest(
 
   const messages: Record<string, unknown>[] = []
   for (const msg of options.messages ?? []) {
-    const extracted = extractTextAndMeta(msg)
-    if (msg.role === 'system') {
+    if (!msg || typeof msg !== 'object') continue
+    if (msg.role === 'system' || msg.role === 'developer') {
       continue
     }
-    if (msg.role === 'user' && extracted.attachedFiles.length === 0 && extracted.attachedImages.length === 0) {
-      const san = sanitizeHostInjectedUserText(extracted.text)
-      if (san.detectedCwd) effectiveWorkspace = san.detectedCwd
-      if (!san.keep) continue
+    const extracted = extractTextAndMeta(msg, msg.role === 'user')
+    if (extracted.detectedCwd) effectiveWorkspace = extracted.detectedCwd
+    if (
+      msg.role === 'user' &&
+      !extracted.text.trim() &&
+      extracted.attachedFiles.length === 0 &&
+      extracted.attachedImages.length === 0
+    ) {
+      continue
     }
     const source = msg.source ?? {}
     const entry: Record<string, unknown> = {

@@ -90,16 +90,22 @@ export interface LlmProviderInfo {
   name: string
 }
 
+export interface LlmModelContext {
+  contextWindow: number
+  maxOutputTokens?: number
+}
+
 export interface LlmModelInfo {
   provider: string
   id: string
   name: string
   description?: string
+  context?: LlmModelContext
   inputModalities?: readonly ('text' | 'image')[]
 }
 
 export interface LlmResolvedModelInfo extends LlmModelInfo {
-  context?: { contextWindow: number }
+  context?: LlmModelContext
 }
 
 export interface ResolvedRetryPolicy {

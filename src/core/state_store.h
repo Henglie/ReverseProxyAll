@@ -22,6 +22,7 @@ struct SessionRecord {
     std::string profileId = "rpa-text";
     std::string workspaceRoot;
     ContextSyncMode contextMode = ContextSyncMode::Delta;
+    ProtocolFormat protocolFormat = ProtocolFormat::Json;
     int webChatEpoch = 1;
     int sentMessageCount = 0;
     int currentTurn = 0;
@@ -41,6 +42,7 @@ struct TurnRecord {
     std::string toolManifestVersion;
     std::string status = "PREPARING";
     ContextSyncMode syncMode = ContextSyncMode::Delta;
+    ProtocolFormat protocolFormat = ProtocolFormat::Json;
     Json requestJson = Json::MakeObject();
     std::string promptText;
     Json manifestJson = Json::MakeObject();
@@ -58,6 +60,15 @@ struct TurnRecord {
     std::string updatedAt;
 
     Json toJson(bool includeHeavy = true) const;
+};
+
+struct CommittedCallInsert {
+    std::string callId;
+    std::string sessionId;
+    std::string turnId;
+    std::string toolName;
+    std::string argsJson;
+    bool hasSideEffects = true;
 };
 
 struct AuditLogRecord {
@@ -108,8 +119,12 @@ public:
                              const std::string& argsJson,
                              bool hasSideEffects,
                              std::string* err = nullptr);
+    bool commitTurnWithCalls(const TurnRecord& turn,
+                             const std::vector<CommittedCallInsert>& calls,
+                             std::string* failedCallId = nullptr,
+                             std::string* err = nullptr);
     std::set<std::string> getSessionCommittedCallIds(const std::string& sessionId);
-    bool isCallIdCommitted(const std::string& callId);
+    bool isCallIdCommitted(const std::string& sessionId, const std::string& callId);
 
     // File hashes per session (SHA-256 delta dedup)
     bool setSessionFileHash(const std::string& sessionId,
@@ -133,6 +148,7 @@ public:
 private:
     bool execSql(const std::string& sql, std::string* err = nullptr);
     bool migrateSchema(std::string* err = nullptr);
+    bool upsertTurnLocked(const TurnRecord& turn, std::string* err = nullptr);
 
     sqlite3* db_ = nullptr;
     std::mutex mu_;

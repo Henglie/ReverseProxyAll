@@ -5,6 +5,8 @@
 #include "platform/windows/win_util.h"
 
 #include <algorithm>
+#include <cctype>
+#include <cerrno>
 #include <cstdlib>
 
 namespace rpa::app {
@@ -23,21 +25,45 @@ win::HttpResponse JsonErr(int code, const std::string& errCode, const std::strin
     return {code, "application/json; charset=utf-8", j.dump(), {}};
 }
 
-std::vector<std::string> SplitPath(const std::string& p) {
-    std::vector<std::string> out;
+bool UrlDecodeSegment(const std::string& raw, std::string& out) {
+    out.clear();
+    out.reserve(raw.size());
+    auto hex = [](char c) -> int {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+    };
+    for (size_t i = 0; i < raw.size(); ++i) {
+        char ch = raw[i];
+        if (ch == '%') {
+            if (i + 2 >= raw.size()) return false;
+            int h1 = hex(raw[i + 1]), h2 = hex(raw[i + 2]);
+            if (h1 < 0 || h2 < 0) return false;
+            ch = static_cast<char>((h1 << 4) | h2);
+            i += 2;
+        }
+        if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7F) return false;
+        out.push_back(ch);
+    }
+    return true;
+}
+
+bool SplitAndDecodePath(const std::string& p, std::vector<std::string>& out) {
+    out.clear();
     size_t i = 0;
     while (i < p.size()) {
         while (i < p.size() && p[i] == '/') ++i;
         if (i >= p.size()) break;
         size_t j = p.find('/', i);
-        if (j == std::string::npos) {
-            out.push_back(p.substr(i));
-            break;
-        }
-        out.push_back(p.substr(i, j - i));
+        std::string rawSeg = (j == std::string::npos) ? p.substr(i) : p.substr(i, j - i);
+        std::string decoded;
+        if (!UrlDecodeSegment(rawSeg, decoded)) return false;
+        out.push_back(std::move(decoded));
+        if (j == std::string::npos) break;
         i = j + 1;
     }
-    return out;
+    return true;
 }
 
 }  // namespace
@@ -45,24 +71,45 @@ std::vector<std::string> SplitPath(const std::string& p) {
 ApiRouter::ApiRouter(RelayEngine& engine) : engine_(engine) {}
 
 ApiRouter::~ApiRouter() {
+    stopWatcher();
+}
+
+void ApiRouter::stopWatcher() {
     std::lock_guard<std::mutex> lk(watchMu_);
     watcher_.stop();
+    watchedTurnId_.clear();
+}
+
+void ApiRouter::stopWatchingTurnIfMatched(const std::string& turnId) {
+    if (turnId.empty()) return;
+    std::lock_guard<std::mutex> lk(watchMu_);
+    if (watchedTurnId_ == turnId) {
+        watcher_.stop();
+        watchedTurnId_.clear();
+    }
 }
 
 void ApiRouter::watchActiveTurnArtifacts(const std::string& turnId) {
     if (turnId.empty()) return;
     std::lock_guard<std::mutex> lk(watchMu_);
-    if (turnId == watchedTurnId_) return;
+    if (turnId == watchedTurnId_ && watcher_.isActive()) return;
     auto artDir = engine_.getTurnArtifactsDir(turnId);
     if (artDir.empty()) return;
     watchedTurnId_ = turnId;
     watcher_.watch(artDir, [this, turnId]() {
-        engine_.rescanTurnArtifacts(turnId);
+        auto r = engine_.rescanTurnArtifacts(turnId);
+        if (r.turn.status != "WAITING_ARTIFACTS") {
+            // Do not call stopWatcher() synchronously from the watcher's own thread (would deadlock join);
+            // rescanTurnArtifacts is a no-op once committed/terminal, and watcher stops on next turn/shutdown.
+        }
     });
 }
 
 win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
-    const auto segs = SplitPath(req.path);
+    std::vector<std::string> segs;
+    if (!SplitAndDecodePath(req.path, segs)) {
+        return JsonErr(400, "INVALID_PATH", "Malformed percent-encoding or control byte in API path");
+    }
     if (segs.size() < 3 || segs[0] != "api" || segs[1] != "v1") {
         return JsonErr(404, "NOT_FOUND", "Unknown API route: " + req.path);
     }
@@ -96,6 +143,7 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
                 m["description"] = "反代一切 · 无压缩 ZIP Store 整包上传模式";
             }
             m["context_window"] = p.contextWindowEstimate;
+            m["max_output_tokens"] = p.maxOutputTokens;
             Json mods = Json::MakeArray();
             mods.push("text");
             if (p.supportsImages) mods.push("image");
@@ -129,7 +177,9 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         }
         std::string createErr;
         TurnRecord turn = engine_.createHostTurn(hreq, &createErr);
-        watchActiveTurnArtifacts(turn.turnId);
+        if (!createErr.empty() || turn.turnId.empty()) {
+            return JsonErr(500, "STORE_ERROR", createErr.empty() ? "Failed creating host turn" : createErr);
+        }
         Json out = Json::MakeObject();
         out["ok"] = true;
         out["turn"] = turn.toJson(true);
@@ -140,7 +190,17 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
     if (req.method == "GET" && segs.size() == 6 && segs[2] == "host" && segs[3] == "turns" && segs[5] == "poll") {
         int waitMs = 20000;
         if (auto it = req.query.find("waitMs"); it != req.query.end()) {
-            waitMs = std::clamp(std::atoi(it->second.c_str()), 0, 25000);
+            const std::string& rawW = it->second;
+            if (rawW.empty()) {
+                return JsonErr(400, "INVALID_QUERY", "waitMs must be a non-negative integer");
+            }
+            char* endp = nullptr;
+            errno = 0;
+            long long parsed = std::strtoll(rawW.c_str(), &endp, 10);
+            if (errno != 0 || !endp || *endp != '\0') {
+                return JsonErr(400, "INVALID_QUERY", "waitMs must be a valid integer");
+            }
+            waitMs = static_cast<int>(std::clamp<long long>(parsed, 0, 25000));
         }
         auto turnOpt = engine_.pollTurn(segs[4], waitMs);
         if (!turnOpt.has_value()) {
@@ -161,6 +221,7 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         }
         bool ok = engine_.markTurnDispatched(segs[4], isFinal);
         if (!ok) return JsonErr(404, "TURN_NOT_FOUND", "Turn not found");
+        stopWatchingTurnIfMatched(segs[4]);
         Json out = Json::MakeObject();
         out["ok"] = true;
         return JsonOk(out);
@@ -179,6 +240,7 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         if (!engine_.cancelTurn(turnId, reason)) {
             return JsonErr(404, "TURN_NOT_FOUND", "Turn not found");
         }
+        stopWatchingTurnIfMatched(turnId);
         Json out = Json::MakeObject();
         out["ok"] = true;
         return JsonOk(out);
@@ -222,6 +284,25 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         }
         Json out = Json::MakeObject();
         out["ok"] = true;
+        return JsonOk(out);
+    }
+
+    // POST /api/v1/sessions/<sid>/protocol-format
+    if (req.method == "POST" && segs.size() == 5 && segs[2] == "sessions" && segs[4] == "protocol-format") {
+        Json body;
+        if (!Json::Parse(req.body, body) || !body.isObject()) {
+            return JsonErr(400, "INVALID_JSON", "Expected JSON object with 'format'");
+        }
+        bool fmtOk = false;
+        ProtocolFormat fmt = ProtocolFormatFromString(body.getString("format"), &fmtOk);
+        if (!fmtOk) return JsonErr(400, "INVALID_PROTOCOL_FORMAT", "Format must be md | json");
+        std::string err;
+        if (!engine_.switchSessionProtocolFormat(segs[3], fmt, &err)) {
+            return JsonErr(404, "SESSION_ERROR", err);
+        }
+        Json out = Json::MakeObject();
+        out["ok"] = true;
+        out["protocol_format"] = ProtocolFormatToString(fmt);
         return JsonOk(out);
     }
 
@@ -275,15 +356,35 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         if (!Json::Parse(req.body, body) || !body.isObject()) {
             return JsonErr(400, "INVALID_JSON", "Expected JSON object with 'raw_text'");
         }
-        auto res = engine_.submitUserReply(segs[3], body.getString("raw_text"));
-        watchActiveTurnArtifacts(segs[3]);
-        return JsonOk(res.toJson(), res.ok ? 200 : 422);
+        const Json* rawField = body.get("raw_text");
+        if (!rawField || !rawField->isString()) {
+            return JsonErr(400, "INVALID_REQUEST", "Expected string field 'raw_text'");
+        }
+        auto res = engine_.submitUserReply(segs[3], rawField->asString());
+        if (res.turn.status == "WAITING_ARTIFACTS") {
+            watchActiveTurnArtifacts(segs[3]);
+        } else {
+            stopWatchingTurnIfMatched(segs[3]);
+        }
+        int statusCode = 200;
+        if (!res.ok) {
+            if (res.errorCode == "TURN_NOT_FOUND") statusCode = 404;
+            else if (res.errorCode == "DUPLICATE_SUBMISSION" || res.errorCode == "TURN_CANCELLED") statusCode = 409;
+            else statusCode = 422;
+        }
+        return JsonOk(res.toJson(), statusCode);
     }
 
     // POST /api/v1/turns/<turnId>/rescan
     if (req.method == "POST" && segs.size() == 5 && segs[2] == "turns" && segs[4] == "rescan") {
         auto res = engine_.rescanTurnArtifacts(segs[3]);
-        return JsonOk(res.toJson(), 200);
+        if (res.turn.status == "WAITING_ARTIFACTS") {
+            watchActiveTurnArtifacts(segs[3]);
+        } else {
+            stopWatchingTurnIfMatched(segs[3]);
+        }
+        int statusCode = res.ok ? 200 : (res.errorCode == "TURN_NOT_FOUND" ? 404 : 422);
+        return JsonOk(res.toJson(), statusCode);
     }
 
     // POST /api/v1/turns/<turnId>/import-file
@@ -371,6 +472,30 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
             if (!Json::Parse(req.body, body, &parseErr) || !body.isObject()) {
                 return JsonErr(400, "INVALID_JSON", "Expected settings JSON object");
             }
+            for (const auto& kv : body.asObject()) {
+                if (kv.first == "protocol_format") {
+                    bool fmtOk = false;
+                    if (!kv.second.isString() || (ProtocolFormatFromString(kv.second.asString(), &fmtOk), !fmtOk)) {
+                        return JsonErr(400, "INVALID_SETTING", "protocol_format must be 'md' or 'json'");
+                    }
+                } else if (kv.first == "language") {
+                    if (!kv.second.isString() || (kv.second.asString() != "zh" && kv.second.asString() != "en")) {
+                        return JsonErr(400, "INVALID_SETTING", "language must be 'zh' or 'en'");
+                    }
+                } else if (kv.first == "theme_mode") {
+                    if (!kv.second.isString()
+                        || (kv.second.asString() != "system" && kv.second.asString() != "light" && kv.second.asString() != "dark")) {
+                        return JsonErr(400, "INVALID_SETTING", "theme_mode must be 'system', 'light', or 'dark'");
+                    }
+                } else if (kv.first == "auto_read_clipboard") {
+                    const bool okBool = kv.second.isBool()
+                                        || (kv.second.isString()
+                                            && (kv.second.asString() == "true" || kv.second.asString() == "false"));
+                    if (!okBool) {
+                        return JsonErr(400, "INVALID_SETTING", "auto_read_clipboard must be boolean");
+                    }
+                }
+            }
             engine_.updateSettings(body);
             Json out = Json::MakeObject();
             out["ok"] = true;
@@ -397,8 +522,12 @@ win::HttpResponse ApiRouter::handle(const win::HttpRequest& req) {
         if (!Json::Parse(req.body, body) || !body.isObject()) {
             return JsonErr(400, "INVALID_JSON", "Expected JSON object with 'text'");
         }
+        const Json* textField = body.get("text");
+        if (!textField || !textField->isString()) {
+            return JsonErr(400, "INVALID_REQUEST", "Expected string field 'text'");
+        }
         std::string err;
-        if (!win::WriteClipboardUtf8(body.getString("text"), &err)) {
+        if (!win::WriteClipboardUtf8(textField->asString(), &err)) {
             return JsonErr(500, "CLIPBOARD_ERROR", err);
         }
         Json out = Json::MakeObject();

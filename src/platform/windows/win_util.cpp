@@ -7,12 +7,14 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <bcrypt.h>
+#include <objbase.h>
 #include <shellapi.h>
 #include <shlobj.h>
 
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <cwchar>
 #include <fstream>
 #include <sstream>
 #include <vector>
@@ -38,10 +40,20 @@ std::string WideToUtf8(const std::wstring& w) {
 }
 
 std::filesystem::path GetExeDirectory() {
-    wchar_t buf[MAX_PATH * 2] = {};
-    DWORD n = ::GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-    if (n == 0) return std::filesystem::current_path();
-    return std::filesystem::path(buf).parent_path();
+    std::vector<wchar_t> buf(MAX_PATH * 2, L'\0');
+    while (buf.size() <= 32768) {
+        DWORD n = ::GetModuleFileNameW(nullptr, buf.data(), static_cast<DWORD>(buf.size()));
+        if (n == 0) {
+            std::error_code ec;
+            return std::filesystem::current_path(ec);
+        }
+        if (n < buf.size()) {
+            return std::filesystem::path(std::wstring(buf.data(), n)).parent_path();
+        }
+        buf.resize(buf.size() * 2, L'\0');
+    }
+    std::error_code ec;
+    return std::filesystem::current_path(ec);
 }
 
 std::filesystem::path GetDefaultDataDir() {
@@ -61,8 +73,12 @@ std::filesystem::path GetDefaultDataDir() {
 bool OpenFolderInExplorer(const std::filesystem::path& dirPath) {
     std::error_code ec;
     std::filesystem::create_directories(dirPath, ec);
-    auto wpath = dirPath.wstring();
+    if (!std::filesystem::is_directory(dirPath, ec)) return false;
+    std::filesystem::path norm = std::filesystem::path(dirPath).lexically_normal().make_preferred();
+    auto wpath = norm.wstring();
+    HRESULT hrCom = ::CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
     HINSTANCE h = ::ShellExecuteW(nullptr, L"open", wpath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (SUCCEEDED(hrCom)) ::CoUninitialize();
     return reinterpret_cast<intptr_t>(h) > 32;
 }
 
@@ -132,7 +148,9 @@ bool ReadClipboardUtf8(std::string& outText, std::string* err) {
         if (err) *err = "GlobalLock failed reading clipboard";
         return false;
     }
-    outText = WideToUtf8(ptr);
+    const size_t maxChars = ::GlobalSize(hData) / sizeof(wchar_t);
+    const size_t safeLen = ::wcsnlen(ptr, maxChars);
+    outText = WideToUtf8(std::wstring(ptr, safeLen));
     ::GlobalUnlock(hData);
     ::CloseClipboard();
     return true;
@@ -174,20 +192,35 @@ bool WriteRuntimeEndpoint(const std::filesystem::path& dataDir, const RuntimeEnd
     }
     std::string text = j.dump(2);
     ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
+    ofs.flush();
+    const bool writeOk = ofs.good();
     ofs.close();
+    if (!writeOk) {
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        if (err) *err = "failed flushing runtime.json.tmp";
+        return false;
+    }
     std::filesystem::rename(tmpPath, dstPath, ec);
     if (ec) {
-        std::filesystem::copy_file(tmpPath, dstPath, std::filesystem::copy_options::overwrite_existing, ec);
-        std::filesystem::remove(tmpPath, ec);
+        std::error_code copyEc;
+        std::filesystem::copy_file(tmpPath, dstPath, std::filesystem::copy_options::overwrite_existing, copyEc);
+        std::error_code rmEc;
+        std::filesystem::remove(tmpPath, rmEc);
+        if (copyEc) {
+            if (err) *err = "failed replacing runtime.json: " + copyEc.message();
+            return false;
+        }
+        return true;
     }
-    return !ec;
+    return true;
 }
 
 bool ReadRuntimeEndpoint(const std::filesystem::path& dataDir, RuntimeEndpointInfo& out, std::string* err) {
     auto p = dataDir / L"runtime.json";
     std::ifstream ifs(p, std::ios::binary);
     if (!ifs.is_open()) {
-        if (err) *err = "runtime.json not found (is ReverseProxyAll running?)";
+        if (err) *err = "runtime.json not found (is RPA running?)";
         return false;
     }
     std::ostringstream oss;
@@ -196,11 +229,16 @@ bool ReadRuntimeEndpoint(const std::filesystem::path& dataDir, RuntimeEndpointIn
     if (!Json::Parse(oss.str(), j, err) || !j.isObject()) {
         return false;
     }
-    out.port = static_cast<uint16_t>(j.getInt("port", 0));
+    const int64_t rawPort = j.getInt("port", 0);
+    if (rawPort < 1 || rawPort > 65535) {
+        if (err) *err = "invalid port in runtime.json";
+        return false;
+    }
+    out.port = static_cast<uint16_t>(rawPort);
     out.token = j.getString("token");
-    out.pid = static_cast<uint32_t>(j.getInt("pid", 0));
+    out.pid = static_cast<uint32_t>(std::max<int64_t>(0, j.getInt("pid", 0)));
     out.version = j.getString("version");
-    if (out.port == 0 || out.token.empty()) {
+    if (out.token.empty()) {
         if (err) *err = "invalid runtime.json contents";
         return false;
     }
@@ -278,25 +316,69 @@ LocalHttpResponse SendLocalHttpRequest(uint16_t port,
 
     std::string rawResp;
     char buf[8192];
+    int recvErr = 0;
     while (true) {
         int n = ::recv(s, buf, sizeof(buf), 0);
-        if (n <= 0) break;
+        if (n < 0) {
+            recvErr = ::WSAGetLastError();
+            break;
+        }
+        if (n == 0) break;
         rawResp.append(buf, static_cast<size_t>(n));
     }
     ::closesocket(s);
     ::WSACleanup();
+
+    if (recvErr != 0) {
+        res.statusCode = 0;
+        res.body.clear();
+        res.error = "HTTP recv failed (WSA error " + std::to_string(recvErr) + ")";
+        return res;
+    }
 
     auto hdrEnd = rawResp.find("\r\n\r\n");
     if (hdrEnd == std::string::npos) {
         res.error = "malformed HTTP response";
         return res;
     }
-    std::string statusLine = rawResp.substr(0, rawResp.find("\r\n"));
+    std::string hdrBlock = rawResp.substr(0, hdrEnd);
+    std::string statusLine = hdrBlock.substr(0, hdrBlock.find("\r\n"));
     auto sp1 = statusLine.find(' ');
     if (sp1 != std::string::npos) {
         res.statusCode = std::atoi(statusLine.c_str() + sp1 + 1);
     }
     res.body = rawResp.substr(hdrEnd + 4);
+
+    // Verify full body received when Content-Length is provided.
+    std::istringstream hiss(hdrBlock);
+    std::string hline;
+    std::getline(hiss, hline);  // status line
+    while (std::getline(hiss, hline)) {
+        if (!hline.empty() && hline.back() == '\r') hline.pop_back();
+        auto col = hline.find(':');
+        if (col == std::string::npos) continue;
+        std::string k = hline.substr(0, col);
+        std::transform(k.begin(), k.end(), k.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        if (k == "content-length") {
+            std::string v = hline.substr(col + 1);
+            size_t b = 0;
+            while (b < v.size() && std::isspace(static_cast<unsigned char>(v[b]))) ++b;
+            size_t e = v.size();
+            while (e > b && std::isspace(static_cast<unsigned char>(v[e - 1]))) --e;
+            v = v.substr(b, e - b);
+            char* endp = nullptr;
+            errno = 0;
+            unsigned long long expectedLen = std::strtoull(v.c_str(), &endp, 10);
+            if (errno == 0 && endp && *endp == '\0' && res.body.size() < expectedLen) {
+                res.statusCode = 0;
+                res.body.clear();
+                res.error = "truncated HTTP response body";
+                return res;
+            }
+        }
+    }
     return res;
 }
 

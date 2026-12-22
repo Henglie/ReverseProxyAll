@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { buildInstalledPatch } from './cordis-patch-util.mjs'
 
 const pluginRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const args = process.argv.slice(2)
@@ -18,8 +19,18 @@ for (let i = 0; i < args.length; i++) {
 }
 
 const distIndex = path.join(pluginRoot, 'dist', 'index.js')
+const distAddon = path.join(pluginRoot, 'dist', 'rpa_core.node')
+const distIcon = path.join(pluginRoot, 'dist', 'ui', 'icon.png')
 if (!fs.existsSync(distIndex)) {
   console.error('[dsh-rpa] Missing dist/index.js — run `node scripts/build.mjs` first.')
+  process.exit(1)
+}
+if (!fs.existsSync(distAddon)) {
+  console.error('[dsh-rpa] Missing dist/rpa_core.node — run build_x64.bat and `node scripts/build.mjs` first.')
+  process.exit(1)
+}
+if (!fs.existsSync(distIcon)) {
+  console.error('[dsh-rpa] Missing dist/ui/icon.png — run `node scripts/build.mjs` first.')
   process.exit(1)
 }
 
@@ -30,52 +41,13 @@ if (!fs.existsSync(profileDir)) {
 }
 
 const pluginPkg = JSON.parse(fs.readFileSync(path.join(pluginRoot, 'package.json'), 'utf8'))
-const version = pluginPkg.version || '0.0.1'
+const version = pluginPkg.version || '0.1.1'
 const patchPath = path.join(profileDir, 'cordis.patch.yml')
 const targetDir = path.join(profileDir, 'local-plugins', 'dsh-rpa')
 const relativeEntry = './local-plugins/dsh-rpa/dist/index.js'
 
-const BEGIN_MARK = '# BEGIN dsh-rpa (managed by ReverseProxyAll)'
-const END_MARK = '# END dsh-rpa'
-const managedBlock = [
-  BEGIN_MARK,
-  '- insert:',
-  '    - id: dsh-rpa',
-  `      name: '${relativeEntry}'`,
-  END_MARK,
-].join('\n')
-
 function buildNextPatch(existing) {
-  // Preserve any user/DSH entries (like agent-default-model) even if DSH appended them before # END dsh-rpa.
-  const beginEsc = BEGIN_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const endEsc = END_MARK.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const blockRe = new RegExp(`${beginEsc}([\\s\\S]*?)${endEsc}\\r?\\n?`, 'g')
-  const preservedInside = []
-  let cleaned = existing.replace(blockRe, (_match, inner) => {
-    const withoutInsert = String(inner).replace(
-      /- insert:\s*\r?\n\s*- id:\s*dsh-rpa\s*\r?\n\s*name:\s*['"]?\.\/local-plugins\/dsh-rpa\/dist\/index\.js['"]?\s*\r?\n?/g,
-      '',
-    ).trim()
-    if (withoutInsert) preservedInside.push(withoutInsert)
-    return ''
-  })
-  if (preservedInside.length > 0) {
-    cleaned = `${cleaned.replace(/\s*$/, '')}\n${preservedInside.join('\n')}\n`
-  }
-  // Auto-upgrade legacy RPA preset model IDs in user's agent-default-model block if present
-  cleaned = cleaned
-    .replace(/(\bmodel:\s*['"]?)web-ai-text(['"]?)/g, '$1rpa-text$2')
-    .replace(/(\bmodel:\s*['"]?)web-ai-limited-files(['"]?)/g, '$1rpa-files$2')
-    .replace(/(\bmodel:\s*['"]?)web-ai-zip-bundle(['"]?)/g, '$1rpa-zip$2')
-  const stripped = cleaned.replace(/^\s*#.*$/gm, '').trim()
-  if (stripped === '' || stripped === '[]') {
-    const comments = cleaned
-      .split(/\r?\n/)
-      .filter((line) => line.trim().startsWith('#'))
-      .join('\n')
-    return (comments ? `${comments}\n` : '') + `${managedBlock}\n`
-  }
-  return `${cleaned.replace(/\s*$/, '')}\n\n${managedBlock}\n`
+  return buildInstalledPatch(existing, relativeEntry)
 }
 
 function copyTreeSafe(srcDir, dstDir) {
@@ -125,7 +97,24 @@ fs.mkdirSync(targetDir, { recursive: true })
 for (const entry of ['package.json', 'cordis.patch.yml']) {
   fs.copyFileSync(path.join(pluginRoot, entry), path.join(targetDir, entry))
 }
+function pruneStaleInstalledFiles(dstDir) {
+  if (!fs.existsSync(dstDir)) return
+  for (const entry of fs.readdirSync(dstDir, { withFileTypes: true })) {
+    const p = path.join(dstDir, entry.name)
+    if (entry.isDirectory()) {
+      pruneStaleInstalledFiles(p)
+    } else if (entry.name.endsWith('.d.ts') || /\.old-\d+$/.test(entry.name)) {
+      try {
+        fs.unlinkSync(p)
+      } catch {
+        // File may still be DLL-locked by a running DSH Desktop process; ignore gracefully.
+      }
+    }
+  }
+}
+
 const dstDist = path.join(targetDir, 'dist')
+pruneStaleInstalledFiles(dstDist)
 copyTreeSafe(path.join(pluginRoot, 'dist'), dstDist)
 
 fs.writeFileSync(patchPath, nextPatch, 'utf8')

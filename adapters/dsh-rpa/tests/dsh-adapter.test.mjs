@@ -6,9 +6,12 @@ import os from 'node:os'
 import path from 'node:path'
 import { EventEmitter } from 'node:events'
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 
 import { apply, name as pluginName, rpaTurnToDshChunks, serializeDshOptionsToRpaRequest } from '../dist/index.js'
+import { extractFirstJsonBlock, hasExplicitProtocolEnvelope } from '../dist/smart-router.js'
+import { buildInstalledPatch, buildUninstalledPatch } from '../scripts/cordis-patch-util.mjs'
 
 const adapterRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
@@ -43,6 +46,7 @@ function makeMockHttpRes() {
       for (const [k, v] of Object.entries(hdrs)) headers[k.toLowerCase()] = v
     },
     end(chunk = '') {
+      res.rawBody = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk), 'utf8')
       res.body = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
       resolveDone(res)
     },
@@ -181,14 +185,21 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   // 2. Verify webServer routes & tapIndex for `dsh web`
   assert.ok(routes.has('/dsh-rpa/widget.js'))
   assert.ok(routes.has('/dsh-rpa/widget.css'))
+  assert.ok(routes.has('/dsh-rpa/icon.png'))
   assert.ok(routes.has('/dsh-rpa/dashboard.json'))
   assert.ok(routes.has('/dsh-rpa/rpc'))
   assert.ok(tapIndexFn('<html><body></body></html>').includes('/dsh-rpa/widget.js'))
 
-  // 3. Verify fail-closed trust fence security
+  // 3. Verify fail-closed trust fence security & official PNG icon route
   const okJs = await callRoute(routes, '/dsh-rpa/widget.js')
   assert.equal(okJs.statusCode, 200)
   assert.ok(okJs.body.includes('__RPA_DSH_WIDGET_MOUNTED__'))
+
+  const okIcon = await callRoute(routes, '/dsh-rpa/icon.png')
+  assert.equal(okIcon.statusCode, 200)
+  assert.equal(okIcon.headers['content-type'], 'image/png')
+  assert.ok(okIcon.rawBody.length > 500 && okIcon.rawBody[0] === 0x89 && okIcon.rawBody[1] === 0x50 && okIcon.rawBody[2] === 0x4e && okIcon.rawBody[3] === 0x47)
+  assert.equal((await callRoute(routes, '/dsh-rpa/icon.png', 'GET', { host: 'evil.com' })).statusCode, 403)
 
   const badHost = await callRoute(routes, '/dsh-rpa/dashboard.json', 'GET', { host: 'evil.com' })
   assert.equal(badHost.statusCode, 403)
@@ -218,9 +229,55 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   assert.ok(models.some((m) => m.id === 'rpa-files' && m.name === '反代一切-多文件'))
   assert.ok(models.some((m) => m.id === 'rpa-zip' && m.name === '反代一切-ZIP打包'))
   assert.ok(models.some((m) => m.id === 'rpa-smart' && m.name === '反代一切-智能路由'))
-  // Legacy model alias resolves transparently
+  const textModel = models.find((m) => m.id === 'rpa-text')
+  assert.equal(textModel?.context?.contextWindow, 128000)
+  assert.equal(textModel?.context?.maxOutputTokens, 16384)
+  // Legacy model alias resolves transparently and exposes model context limits
   const resolvedLegacy = await registeredAdapter.resolveModel('rpa', 'web-ai-limited-files')
   assert.equal(resolvedLegacy.id, 'rpa-files')
+  assert.equal(resolvedLegacy.context?.contextWindow, 128000)
+  assert.equal(resolvedLegacy.context?.maxOutputTokens, 16384)
+
+  // 4a. Updating profile context_window_estimate & max_output_tokens propagates to listModels/resolveModel immediately
+  const updRes = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: '/api/v1/profiles',
+    body: {
+      id: 'rpa-text',
+      display_name: '反代一切-仅文本',
+      context: { context_window_estimate: 1000000, max_output_tokens: 65536, default_mode: 'delta', protocol_format: 'json' },
+    },
+  })
+  assert.equal(updRes.statusCode, 200)
+  const modelsAfterCtx = await registeredAdapter.listModels('rpa')
+  const textModelAfter = modelsAfterCtx.find((m) => m.id === 'rpa-text')
+  assert.equal(textModelAfter?.context?.contextWindow, 1000000)
+  assert.equal(textModelAfter?.context?.maxOutputTokens, 65536)
+  const resolvedTextAfter = await registeredAdapter.resolveModel('rpa', 'rpa-text')
+  assert.equal(resolvedTextAfter.context?.contextWindow, 1000000)
+  assert.equal(resolvedTextAfter.context?.maxOutputTokens, 65536)
+  // Restore default profile settings so subsequent tests see clean defaults
+  await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: '/api/v1/profiles',
+    body: {
+      id: 'rpa-text',
+      display_name: '反代一切-仅文本',
+      context: { context_window_estimate: 128000, max_output_tokens: 16384, default_mode: 'delta', protocol_format: 'inherit' },
+    },
+  })
+
+  // 4a2. Verify standard DSH bundle manifest metadata (icon <= 256KiB, locale zh/en, cordis.patch.yml)
+  const pkgRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
+  const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'package.json'), 'utf8'))
+  assert.equal(pkgJson.icon, './icon.png')
+  assert.equal(pkgJson.dsh?.bundle?.patch, './cordis.patch.yml')
+  const rootIcon = fs.readFileSync(path.join(pkgRoot, 'icon.png'))
+  assert.ok(rootIcon.length > 0 && rootIcon.length <= 256 * 1024 && rootIcon[0] === 0x89 && rootIcon[1] === 0x50)
+  const zhMeta = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'locale', 'zh.json'), 'utf8'))
+  const enMeta = JSON.parse(fs.readFileSync(path.join(pkgRoot, 'locale', 'en.json'), 'utf8'))
+  assert.ok(zhMeta.meta?.title && zhMeta.meta?.description)
+  assert.ok(enMeta.meta?.title === 'RPA' && enMeta.meta?.description)
 
   // 4b. Verify DSH background title-generation call returns instantly in 0ms without creating an RPA turn!
   const titleChunks = []
@@ -282,14 +339,37 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   }
   assert.ok(activeTurn1, 'Turn 1 must appear in /dsh-rpa/dashboard.json')
   assert.equal(activeTurn1.status, 'WAITING_USER_REPLY')
-  // Stealth anti-ban check: neither RPA nor leaked DSH/<system-reminder> noise appears in prompt!
+  assert.equal(activeTurn1.protocol_format, 'json', 'Default protocol format must be compact JSON (json)')
+  // Stealth anti-ban check: neither RPA nor leaked DSH/<system-reminder> noise appears in default JSON prompt!
   assert.ok(!activeTurn1.prompt_text.toLowerCase().includes('reverse proxy'))
   assert.ok(!activeTurn1.prompt_text.includes('<<<RPA/1>>>'))
   assert.ok(!activeTurn1.prompt_text.includes('<system-reminder>'))
   assert.ok(!activeTurn1.prompt_text.includes('Current DSH file policy'))
+  assert.ok(activeTurn1.prompt_text.includes('```json'))
+
+  // Verify live protocol toggle via RPC (`json` -> `md` -> `json`) immediately rebuilds prompt!
+  const swMd = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: `/api/v1/sessions/${activeTurn1.session_id}/protocol-format`,
+    body: { format: 'md' },
+  })
+  assert.equal(swMd.statusCode, 200)
+  const dashMdProto = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+  assert.equal(dashMdProto.active_turns[0].protocol_format, 'md')
+  assert.ok(!dashMdProto.active_turns[0].prompt_text.includes('```json'))
+
+  const swJson = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: `/api/v1/sessions/${activeTurn1.session_id}/protocol-format`,
+    body: { format: 'json' },
+  })
+  assert.equal(swJson.statusCode, 200)
+  const dashJsonProto = JSON.parse((await callRoute(routes, '/dsh-rpa/dashboard.json')).body)
+  assert.equal(dashJsonProto.active_turns[0].protocol_format, 'json')
+  assert.ok(dashJsonProto.active_turns[0].prompt_text.includes('```json'))
 
   const tag1 = `${activeTurn1.session_id}/${activeTurn1.turn_number}/${activeTurn1.request_nonce}`
-  const compactReply1 = '```json\n' + JSON.stringify({
+  const jsonReply1 = '```json\n' + JSON.stringify({
     tag: tag1,
     calls: [{ id: 'c1_1', name: 'read', args: { filePath: 'src/index.ts' } }],
   }) + '\n```'
@@ -297,7 +377,7 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   const sub1 = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
     method: 'POST',
     path: `/api/v1/turns/${activeTurn1.turn_id}/reply`,
-    body: { raw_text: compactReply1 },
+    body: { raw_text: jsonReply1 },
   })
   assert.equal(sub1.statusCode, 200)
 
@@ -395,15 +475,20 @@ test('Embedded dsh-rpa plugin: index-inject, fail-closed webServer routes, in-pr
   assert.equal(chunks3[0].type, 'finish')
   assert.equal(chunks3[0].reason.kind, 'aborted')
 
-  // 8. Market-safe cordis.patch.yml install & uninstall verifies rpa_core.node + embedded UI bundle
+  // 8. Market-safe cordis.patch.yml install & uninstall verifies rpa_core.node + embedded UI bundle + stale file pruning
   const fakeProfile = path.join(tmpDataDir, 'fake-dsh-profile')
-  fs.mkdirSync(fakeProfile, { recursive: true })
+  fs.mkdirSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist'), { recursive: true })
+  fs.writeFileSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'stale.d.ts'), 'export {}\n', 'utf8')
+  fs.writeFileSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'rpa_core.node.old-12345'), 'stale', 'utf8')
   fs.writeFileSync(path.join(fakeProfile, 'cordis.patch.yml'), '# user patch layer\n[]\n', 'utf8')
   execFileSync(process.execPath, [path.join(adapterRoot, 'scripts', 'install-dsh-desktop.mjs'), '--profile-dir', fakeProfile])
   assert.ok(fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'index.js')))
   assert.ok(fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'rpa_core.node')))
   assert.ok(fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'ui', 'widget.js')))
   assert.ok(fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'ui', 'widget.css')))
+  assert.ok(fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'ui', 'icon.png')))
+  assert.ok(!fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'stale.d.ts')), 'Stale .d.ts must be pruned')
+  assert.ok(!fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa', 'dist', 'rpa_core.node.old-12345')), 'Stale .old-* DLL copies must be pruned')
 
   execFileSync(process.execPath, [path.join(adapterRoot, 'scripts', 'uninstall-dsh-desktop.mjs'), '--profile-dir', fakeProfile])
   assert.ok(!fs.existsSync(path.join(fakeProfile, 'local-plugins', 'dsh-rpa')))
@@ -485,7 +570,7 @@ test('Smart Route (rpa-smart): DSH host reuse, read-only recon, NL protocol tran
       },
       listProviders() {
         return [
-          { id: 'rpa', name: 'Reverse Proxy All (RPA)' },
+          { id: 'rpa', name: '反代一切 (RPA)' },
           { id: 'deepseek-official', name: 'DeepSeek' },
         ]
       },
@@ -802,11 +887,15 @@ test('Smart Route (rpa-smart): DSH host reuse, read-only recon, NL protocol tran
   }
   assert.ok(bTurn1)
   const bTag1 = `${bTurn1.session_id}/${bTurn1.turn_number}/${bTurn1.request_nonce}`
-  await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+  const callsBeforeMdDirect = smallModelCalls.length
+  // Submit a native Markdown protocol reply under `rpa-smart` -> MUST bypass small-model translator (0ms C++ direct)!
+  const mdDirectRes = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
     method: 'POST',
     path: `/api/v1/turns/${bTurn1.turn_id}/reply`,
-    body: { raw_text: '```json\n' + JSON.stringify({ tag: bTag1, calls: [{ id: 'cb_1', name: 'write', args: { filePath: 'a.cpp', content: 'bad();' } }] }) + '\n```' },
+    body: { raw_text: `编号：${bTag1}\n\n### 步骤 cb_1：write\n- filePath: a.cpp\n#### content\n\`\`\`cpp\nbad();\n\`\`\`\n` },
   })
+  assert.equal(mdDirectRes.statusCode, 200)
+  assert.equal(smallModelCalls.length, callsBeforeMdDirect, 'Native MD protocol reply in rpa-smart must go straight to C++ without invoking small-model translator')
   await breakerTurnPromise
 
   // Now tool fails (`isError: true`) -> with maxConsecutiveErrors=1, circuit breaker MUST trip & escalate to Web Brain (NOT call small model)!
@@ -848,4 +937,187 @@ test('Smart Route (rpa-smart): DSH host reuse, read-only recon, NL protocol tran
     body: { reason: 'test cleanup' },
   })
   await breakerEscPromise
+})
+
+test('v0.1.1 bug-fix regressions: duplicate addon require, /%70oll guard, fenced JSON, translate, OpenAI HTTP 200 error & YAML patch', async (t) => {
+  // 1. Duplicate require() of rpa_core.node under different Windows path casing MUST NOT abort Node/Electron!
+  const req = createRequire(import.meta.url)
+  const addonAbs = path.join(adapterRoot, 'dist', 'rpa_core.node')
+  if (fs.existsSync(addonAbs)) {
+    const upperDrive = addonAbs.replace(/^([a-z]):/, (_m, d) => `${d.toUpperCase()}:`)
+    const lowerDrive = addonAbs.replace(/^([A-Z]):/, (_m, d) => `${d.toLowerCase()}:`)
+    const mod1 = req(upperDrive)
+    const mod2 = req(lowerDrive)
+    assert.equal(mod1.version(), '0.1.1')
+    assert.equal(mod2.version(), '0.1.1')
+  }
+
+  // 2. extractFirstJsonBlock MUST NOT truncate on nested ```bash inside JSON string values!
+  const nestedTranslated = [
+    '```json',
+    '{"tag":"s_1/1/r_1","calls":[{"id":"c1_1","name":"write","args":{"filePath":"README.md","content":"Example:\\n```bash\\nnpm test\\n```\\n"}}]}',
+    '```',
+  ].join('\n')
+  const extractedJson = extractFirstJsonBlock(nestedTranslated)
+  assert.ok(extractedJson)
+  const parsedNested = JSON.parse(extractedJson)
+  assert.equal(parsedNested.calls[0].args.filePath, 'README.md')
+  assert.ok(parsedNested.calls[0].args.content.includes('```bash\nnpm test\n```'))
+
+  // 3. hasExplicitProtocolEnvelope MUST NOT false-positive on "tag":"v1.2.3" inside code blocks or config JSON!
+  assert.equal(
+    hasExplicitProtocolEnvelope('请写入 config.json：\n```json\n{"name":"app","tag":"v1.2.3"}\n```'),
+    false,
+  )
+  assert.equal(
+    hasExplicitProtocolEnvelope('Write deploy.ts:\n```ts\nconst x = { "tag": "v1.2.3" }\n```'),
+    false,
+  )
+  assert.equal(
+    hasExplicitProtocolEnvelope('编号：s_ab12/3/r_cd34\n\n### 步骤 1：read\n- filePath: a.ts\n'),
+    true,
+  )
+  assert.equal(
+    hasExplicitProtocolEnvelope('```json\n{"tag":"s_ab12/3/r_cd34","calls":[{"id":"c3_1","name":"read","args":{"filePath":"a.ts"}}]}\n```'),
+    true,
+  )
+  assert.equal(
+    hasExplicitProtocolEnvelope('\\`\\`\\`json\\\n{\\\"tag\\\":\\\"s_ab12/3/r_cd34\\\",\\\"calls\\\":[{\\\"id\\\":\\\"c3_1\\\",\\\"name\\\":\\\"read\\\",\\\"args\\\":{\\\"filePath\\\":\\\"a.ts\\\"}}]}\\\n\\`\\`\\`'),
+    true,
+    'Markdown-escaped rich-text copied JSON envelope must route directly to C++ instead of small-model translator',
+  )
+
+  // 4. translate.ts: multi-block user message with <system-reminder> + real prompt, developer role skipped, content: null safe!
+  const translatedReq = serializeDshOptionsToRpaRequest(
+    {
+      model: 'rpa-text',
+      sessionId: 'sess-trans-011',
+      messages: [
+        { role: 'developer', content: [{ type: 'text', text: 'INTERNAL_DEV_PROMPT_DO_NOT_LEAK' }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '<system-reminder>Internal DSH skill reminder</system-reminder>' },
+            { type: 'text', text: 'Current runtime context.\nCurrent working directory: "C:\\proj\\demo"' },
+            { type: 'text', text: '请帮我修复 main.cpp 的编译错误' },
+          ],
+        },
+        { role: 'assistant', content: null },
+      ],
+      tools: [],
+    },
+    'C:\\fallback',
+  )
+  assert.equal(translatedReq.workspace_root, 'C:\\proj\\demo')
+  assert.equal(translatedReq.messages.length, 2)
+  assert.equal(translatedReq.messages[0].content, '请帮我修复 main.cpp 的编译错误')
+  assert.ok(!JSON.stringify(translatedReq).includes('INTERNAL_DEV_PROMPT_DO_NOT_LEAK'))
+  assert.ok(!JSON.stringify(translatedReq).includes('system-reminder'))
+
+  // 5. cordis-patch-util.mjs: preserves agent-default-model inside markers, preserves merged - insert: siblings, handles reordered keys & bare []!
+  const messyPatch = [
+    '[]',
+    '# BEGIN dsh-rpa (managed by ReverseProxyAll)',
+    '- insert:',
+    '    - name: \'./local-plugins/dsh-rpa/dist/index.js\'',
+    '      id: dsh-rpa',
+    '    - id: market-foo',
+    '      name: \'market-foo\'',
+    '- update:',
+    '    id: agent-default-model',
+    '    config:',
+    '      model: web-ai-text',
+    '# END dsh-rpa',
+  ].join('\n')
+  const reinstalled = buildInstalledPatch(messyPatch)
+  assert.ok(reinstalled.includes('id: market-foo'), 'Sibling plugin in merged - insert: must be preserved')
+  assert.ok(reinstalled.includes('id: agent-default-model'), 'DSH agent-default-model inside markers must be preserved')
+  assert.ok(reinstalled.includes('model: rpa-text'), 'Legacy model ID should auto-upgrade')
+  assert.ok(!/^(\[\])$/m.test(reinstalled), 'Standalone [] must be stripped when real entries exist')
+  assert.equal((reinstalled.match(/id:\s*dsh-rpa/g) || []).length, 1, 'dsh-rpa must appear exactly once')
+
+  const uninstalled = buildUninstalledPatch(reinstalled)
+  assert.ok(!uninstalled.includes('dsh-rpa'), 'dsh-rpa entry must be removed on uninstall')
+  assert.ok(uninstalled.includes('id: market-foo'), 'Sibling plugin must survive uninstall')
+  assert.ok(uninstalled.includes('id: agent-default-model'), 'agent-default-model must survive uninstall')
+
+  // 6. Embedded routes: /%70oll URL-encoded bypass & null body -> 400, HTTP 200 OpenAI error body -> ok: false!
+  const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), 'rpa-dsh-reg011-'))
+  const cleanupFns = []
+  t.after(() => {
+    for (const fn of cleanupFns.reverse()) {
+      try { fn() } catch { /* ignore */ }
+    }
+    fs.rmSync(tmpData, { recursive: true, force: true })
+  })
+
+  const routes = new Map()
+  const mockCtx = {
+    logger: { info() {}, warn() {}, error() {} },
+    llm: {
+      registerAdapter: () => () => {},
+      listProviders: () => [],
+      listModels: async () => [],
+      stream: async function* () {},
+    },
+    webServer: {
+      register(entry) {
+        routes.set(entry.path, entry)
+        return () => routes.delete(entry.path)
+      },
+    },
+    effect(fn) {
+      const dispose = fn()
+      if (typeof dispose === 'function') cleanupFns.push(dispose)
+    },
+  }
+  apply(mockCtx, { dataDir: tmpData, pollIntervalMs: 100 })
+
+  const encodedPollRes = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'GET',
+    path: '/api/v1/host/turns/t_1/%70oll?waitMs=25000',
+  })
+  assert.equal(encodedPollRes.statusCode, 400, 'URL-encoded /%70oll must be blocked on UI RPC')
+
+  const nullBodyRes = await callRoute(routes, '/dsh-rpa/smart-config', 'POST', {}, null)
+  assert.equal(nullBodyRes.statusCode, 400, 'JSON null body must return 400 instead of 500')
+
+  const badOaiSrv = http.createServer((req, res) => {
+    req.resume()
+    req.on('end', () => {
+      res.writeHead(200, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'Invalid API key' } }))
+    })
+  })
+  await new Promise((resolve) => badOaiSrv.listen(0, '127.0.0.1', resolve))
+  cleanupFns.push(() => badOaiSrv.close())
+  const badOaiPort = badOaiSrv.address().port
+
+  const badOaiTest = await callRoute(routes, '/dsh-rpa/smart-test', 'POST', {}, {
+    source: 'openai',
+    openaiBaseUrl: `http://127.0.0.1:${badOaiPort}/v1`,
+    openaiModel: 'gpt-4o-mini',
+  })
+  assert.equal(badOaiTest.statusCode, 200)
+  const badOaiJson = JSON.parse(badOaiTest.body)
+  assert.equal(badOaiJson.ok, false, 'HTTP 200 JSON error body must NOT be reported as ok: true')
+  assert.ok(String(badOaiJson.error || '').includes('Invalid API key'))
+
+  // 7. Model contextWindow & maxOutputTokens customization propagates live from SQLite to DSH listModels / resolveModel!
+  const updProfRes = await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, {
+    method: 'POST',
+    path: '/api/v1/profiles',
+    body: {
+      id: 'rpa-text',
+      display_name: '反代一切-仅文本',
+      input: { mode: 'plain_text', max_files: 5, text_batch_max_chars: 80000 },
+      context: { default_mode: 'delta', allow_checkpoint: true, context_window_estimate: 2000000, max_output_tokens: 65536 },
+      protocol: { format: 'json' },
+    },
+  })
+  assert.equal(updProfRes.statusCode, 200)
+  const modelsViaRpc = JSON.parse((await callRoute(routes, '/dsh-rpa/rpc', 'POST', {}, { method: 'GET', path: '/api/v1/models' })).body)
+  const rpaTextModel = modelsViaRpc.models.find((m) => m.id === 'rpa-text')
+  assert.equal(rpaTextModel.context_window, 2000000)
+  assert.equal(rpaTextModel.max_output_tokens, 65536)
 })

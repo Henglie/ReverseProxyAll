@@ -255,18 +255,53 @@ ArtifactScanResult ResponseImporter::ScanAndValidateArtifacts(
     std::set<std::string> alreadyRecorded;
     for (const auto& va : res.verifiedArtifacts) alreadyRecorded.insert(va.relativePath);
 
-    // 2. Scan for incomplete downloads inside artifactsDir.
-    for (auto it = std::filesystem::recursive_directory_iterator(artifactsDir, ec);
-         !ec && it != std::filesystem::recursive_directory_iterator(); ++it) {
-        auto rel = std::filesystem::relative(it->path(), artifactsDir, ec).generic_u8string();
-        if (rel.rfind("_extracted/", 0) == 0 || rel == "_extracted") continue;
-        if (it->is_regular_file(ec)) {
-            if (IsIncompleteDownloadFile(it->path().filename().u8string())) {
-                res.incompleteDownloads.push_back(rel);
-                res.warnings.push_back("Incomplete browser download detected: " + rel);
+    // 2. Scan for incomplete downloads inside artifactsDir (never throw on unreadable dirs).
+    {
+        std::error_code itEc;
+        auto it = std::filesystem::recursive_directory_iterator(
+            artifactsDir, std::filesystem::directory_options::skip_permission_denied, itEc);
+        const auto endIt = std::filesystem::recursive_directory_iterator();
+        while (!itEc && it != endIt) {
+            std::error_code relEc;
+            auto rel = std::filesystem::relative(it->path(), artifactsDir, relEc).generic_u8string();
+            if (!relEc && !(rel.rfind("_extracted/", 0) == 0 || rel == "_extracted")) {
+                std::error_code fileEc;
+                if (it->is_regular_file(fileEc) && !fileEc) {
+                    if (IsIncompleteDownloadFile(it->path().filename().u8string())) {
+                        res.incompleteDownloads.push_back(rel);
+                        res.warnings.push_back("Incomplete browser download detected: " + rel);
+                    }
+                }
+            }
+            it.increment(itEc);
+            if (itEc) {
+                itEc.clear();
+                break;
             }
         }
     }
+
+    auto makeUniqueExtractSubdir = [](const std::string& normRelPath) -> std::string {
+        std::string s = normRelPath;
+        auto dot = s.find_last_of('.');
+        auto slash = s.find_last_of('/');
+        if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+            s = s.substr(0, dot);
+        }
+        std::string out;
+        out.reserve(s.size());
+        for (unsigned char c : s) {
+            if (c == '/' || c == '\\') {
+                out += "__";
+            } else if (std::isalnum(c) || c == '_' || c == '-' || c == '.') {
+                out.push_back(static_cast<char>(c));
+            } else {
+                out.push_back('_');
+            }
+        }
+        while (!out.empty() && (out.back() == '.' || out.back() == ' ')) out.pop_back();
+        return out.empty() ? "archive" : out;
+    };
 
     auto processArtifactFile = [&](const std::string& id,
                                    const std::string& normRelPath,
@@ -322,10 +357,10 @@ ArtifactScanResult ResponseImporter::ScanAndValidateArtifacts(
             }
         }
 
-        // If artifact is a ZIP archive, inspect & safely extract into isolated _extracted/<stem>/!
+        // If artifact is a ZIP archive, inspect & safely extract into isolated _extracted/<unique_key>/!
         if (mi.mime == "application/zip") {
             va.isZipArchive = true;
-            auto extractDir = artifactsDir / "_extracted" / fullPath.stem();
+            auto extractDir = artifactsDir / "_extracted" / std::filesystem::u8path(makeUniqueExtractSubdir(normRelPath));
             ZipExtractResult zres = SafeExtractZipFile(fullPath, extractDir, zipLimits);
             if (!zres.ok) {
                 res.hasSecurityError = true;
@@ -355,7 +390,47 @@ ArtifactScanResult ResponseImporter::ScanAndValidateArtifacts(
             res.allDeclaredPresent = false;
             return res;
         }
-        if (alreadyRecorded.count(normPath) > 0) continue;
+        if (alreadyRecorded.count(normPath) > 0) {
+            // Declared artifact overlaps a materialized inline_file: still enforce sha256, metadata & ZIP inspection!
+            for (auto& existing : res.verifiedArtifacts) {
+                if (existing.relativePath != normPath) continue;
+                if (!decl.id.empty()) existing.id = decl.id;
+                if (!decl.role.empty()) existing.role = decl.role;
+                if (!decl.sha256.empty()) {
+                    std::string expLow = decl.sha256;
+                    std::transform(expLow.begin(), expLow.end(), expLow.begin(), [](unsigned char c) {
+                        return static_cast<char>(std::tolower(c));
+                    });
+                    if (expLow != existing.sha256) {
+                        res.hasSecurityError = true;
+                        res.errorCode = "ARTIFACT_HASH_MISMATCH";
+                        res.errorMessage = "SHA-256 mismatch on declared artifact: " + normPath;
+                        res.allDeclaredPresent = false;
+                        return res;
+                    }
+                }
+                if (existing.mime == "application/zip" && !existing.isZipArchive) {
+                    existing.isZipArchive = true;
+                    auto extractDir = artifactsDir / "_extracted"
+                                      / std::filesystem::u8path(makeUniqueExtractSubdir(normPath));
+                    ZipExtractResult zres = SafeExtractZipFile(existing.isolatedAbsolutePath, extractDir, zipLimits);
+                    if (!zres.ok) {
+                        res.hasSecurityError = true;
+                        res.errorCode = zres.errorCode;
+                        res.errorMessage = "Malicious or unsafe response ZIP (" + normPath + "): " + zres.errorMessage;
+                        res.allDeclaredPresent = false;
+                        return res;
+                    }
+                    existing.extractedZipEntries = zres.extractedRelativePaths;
+                    existing.securityWarnings = zres.warnings;
+                    for (const auto& w : zres.warnings) {
+                        res.warnings.push_back("ZIP security warning [" + normPath + "]: " + w);
+                    }
+                }
+                break;
+            }
+            continue;
+        }
         if (!processArtifactFile(decl.id, normPath, decl.role, decl.sha256, true)) {
             res.allDeclaredPresent = false;
             return res;
@@ -364,16 +439,30 @@ ArtifactScanResult ResponseImporter::ScanAndValidateArtifacts(
 
     // 4. Also register any extra user-dropped files in artifactsDir as undeclared verified artifacts.
     int extraIdx = 0;
-    for (auto it = std::filesystem::recursive_directory_iterator(artifactsDir, ec);
-         !ec && it != std::filesystem::recursive_directory_iterator(); ++it) {
-        if (!it->is_regular_file(ec)) continue;
-        auto rel = std::filesystem::relative(it->path(), artifactsDir, ec).generic_u8string();
-        if (rel.rfind("_extracted/", 0) == 0 || rel == "_extracted") continue;
-        if (IsIncompleteDownloadFile(it->path().filename().u8string())) continue;
-        if (alreadyRecorded.count(rel) > 0) continue;
-        ++extraIdx;
-        if (!processArtifactFile("dropped_" + std::to_string(extraIdx), rel, "output", "", false)) {
-            return res;
+    {
+        std::error_code itEc;
+        auto it = std::filesystem::recursive_directory_iterator(
+            artifactsDir, std::filesystem::directory_options::skip_permission_denied, itEc);
+        const auto endIt = std::filesystem::recursive_directory_iterator();
+        while (!itEc && it != endIt) {
+            std::error_code fileEc;
+            if (it->is_regular_file(fileEc) && !fileEc) {
+                std::error_code relEc;
+                auto rel = std::filesystem::relative(it->path(), artifactsDir, relEc).generic_u8string();
+                if (!relEc && !(rel.rfind("_extracted/", 0) == 0 || rel == "_extracted")
+                    && !IsIncompleteDownloadFile(it->path().filename().u8string())
+                    && alreadyRecorded.count(rel) == 0) {
+                    ++extraIdx;
+                    if (!processArtifactFile("dropped_" + std::to_string(extraIdx), rel, "output", "", false)) {
+                        return res;
+                    }
+                }
+            }
+            it.increment(itEc);
+            if (itEc) {
+                itEc.clear();
+                break;
+            }
         }
     }
 

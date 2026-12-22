@@ -1,10 +1,34 @@
 cmake_minimum_required(VERSION 3.20)
-project(ReverseProxyAll VERSION 0.0.1 LANGUAGES C CXX)
+project(ReverseProxyAll VERSION 0.1.1 LANGUAGES C CXX)
 
 # Version single source of truth
 set(RPA_GEN_DIR ${CMAKE_BINARY_DIR}/generated)
-configure_file(src/app/version.h.in  ${RPA_GEN_DIR}/app/version.h  @ONLY)
-configure_file(src/app/version.rc.in ${RPA_GEN_DIR}/app/version.rc @ONLY)
+set(RPA_VER_MAJOR "${PROJECT_VERSION_MAJOR}")
+set(RPA_VER_MINOR "${PROJECT_VERSION_MINOR}")
+set(RPA_VER_PATCH "${PROJECT_VERSION_PATCH}")
+if(RPA_VER_MINOR STREQUAL "")
+    set(RPA_VER_MINOR "0")
+endif()
+if(RPA_VER_PATCH STREQUAL "")
+    set(RPA_VER_PATCH "0")
+endif()
+configure_file(src/app/version.h.in ${RPA_GEN_DIR}/app/version.h @ONLY)
+
+configure_file(assets/rpa.ico ${RPA_GEN_DIR}/app/rpa.ico COPYONLY)
+set(RPA_RC_FILETYPE "0x1L")
+set(RPA_RC_FILE_DESC "RPA CLI")
+set(RPA_RC_INTERNAL_NAME "rpa")
+set(RPA_RC_ORIGINAL_FILENAME "rpa.exe")
+set(RPA_RC_ICON_LINE "101 ICON \"rpa.ico\"")
+configure_file(src/app/version.rc.in ${RPA_GEN_DIR}/app/version_cli.rc @ONLY)
+
+set(RPA_RC_FILETYPE "0x2L")
+set(RPA_RC_FILE_DESC "RPA In-Process Node-API Core")
+set(RPA_RC_INTERNAL_NAME "rpa_core")
+set(RPA_RC_ORIGINAL_FILENAME "rpa_core.node")
+set(RPA_RC_ICON_LINE "")
+configure_file(src/app/version.rc.in ${RPA_GEN_DIR}/app/version_node.rc @ONLY)
+
 file(WRITE "${RPA_GEN_DIR}/version.txt" "${PROJECT_VERSION}")
 
 set(CMAKE_CXX_STANDARD 17)
@@ -101,7 +125,7 @@ if(WIN32)
     # In-process Node-API (N-API v8) native addon for DSH Desktop / Node hosts (~5-10 MB RSS, zero extra process)
     add_library(rpa_core_node MODULE
         src/napi/napi_addon.cpp
-        ${RPA_GEN_DIR}/app/version.rc
+        ${RPA_GEN_DIR}/app/version_node.rc
     )
     target_include_directories(rpa_core_node PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -121,7 +145,7 @@ if(WIN32)
     # Lightweight headless CLI / daemon fallback (~3-5 MB RSS)
     add_executable(rpa
         src/app/main_cli.cpp
-        ${RPA_GEN_DIR}/app/version.rc
+        ${RPA_GEN_DIR}/app/version_cli.rc
     )
     target_link_libraries(rpa PRIVATE rpa_win)
 endif()

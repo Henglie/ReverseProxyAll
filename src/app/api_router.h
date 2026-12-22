@@ -16,9 +16,11 @@ public:
     ~ApiRouter();
 
     win::HttpResponse handle(const win::HttpRequest& req);
+    void stopWatcher();
 
 private:
     void watchActiveTurnArtifacts(const std::string& turnId);
+    void stopWatchingTurnIfMatched(const std::string& turnId);
 
     RelayEngine& engine_;
     std::mutex watchMu_;

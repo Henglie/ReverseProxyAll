@@ -1,4 +1,4 @@
-# Reverse Proxy All (RPA/1) DSH bundle registration patch
+# RPA (反代一切) DSH bundle registration patch
 - insert:
     - id: dsh-rpa
       name: dsh-rpa

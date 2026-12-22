@@ -1,4 +1,4 @@
-/* ReverseProxyAll (RPA) — Embedded DSH Desktop Material 3 Indigo Drawer
+/* RPA (反代一切) — Embedded DSH Desktop Material 3 Indigo Drawer
  * Shadow DOM isolated, zero external assets, zero eval(), zero emoji.
  */
 (function () {
@@ -8,7 +8,6 @@
 
   // Material Symbols Rounded (weight 400) offline inline SVG paths (Apache-2.0)
   const ICON_PATHS = {
-    swap_horiz: 'm194-323 100 100q9 9 9 21t-9 21q-9 9-21 9t-21-9L101-332q-5-5-7-10t-2-11q0-6 2-11t7-10l151-151q9-9 21-9t21 9q9 9 9 21t-9 21L194-383h286q13 0 21.5 8.5T510-353q0 13-8.5 21.5T480-323H194Zm572-254H480q-13 0-21.5-8.5T450-607q0-13 8.5-21.5T480-637h286L666-737q-9-9-9-21t9-21q9-9 21-9t21 9l151 151q5 5 7 10t2 11q0 6-2 11t-7 10L708-435q-9 9-21 9t-21-9q-9-9-9-21t9-21l100-100Z',
     content_copy: 'M300-200q-24 0-42-18t-18-42v-560q0-24 18-42t42-18h440q24 0 42 18t18 42v560q0 24-18 42t-42 18H300Zm0-60h440v-560H300v560ZM180-80q-24 0-42-18t-18-42v-590q0-12.75 8.68-21.38 8.67-8.62 21.5-8.62 12.82 0 21.32 8.62 8.5 8.63 8.5 21.38v590h470q12.75 0 21.38 8.68 8.62 8.67 8.62 21.5 0 12.82-8.62 21.32Q662.75-80 650-80H180Zm120-180v-560 560Z',
     content_paste: 'M180-120q-26 0-43-17t-17-43v-600q0-26 17-43t43-17h202q7-35 34.5-57.5T480-920q36 0 63.5 22.5T578-840h202q26 0 43 17t17 43v600q0 26-17 43t-43 17H180Zm0-60h600v-600h-60v60q0 12.75-8.62 21.37Q702.75-690 690-690H270q-12.75 0-21.37-8.63Q240-707.25 240-720v-60h-60v600Zm328.5-611.5Q520-803 520-820t-11.5-28.5Q497-860 480-860t-28.5 11.5Q440-837 440-820t11.5 28.5Q463-780 480-780t28.5-11.5Z',
     send: 'M814-452 162-178q-15 6-28.5-2.5T120-205v-550q0-16 13.5-24.5T162-782l652 274q18 8 18 28t-18 28ZM180-253l544-227-544-230v168l242 62-242 60v167Zm0 0v-457 457Z',
@@ -33,8 +32,8 @@
     zh: {
       appTitle: '反代一切 · RPA',
       appSub: '内嵌式网页 AI 中继插件',
-      fabIdle: 'RPA',
-      fabWaiting: 'RPA 待回复',
+      fabIdle: '反代一切',
+      fabWaiting: '反代一切 待回复',
       tabRelay: '中继',
       tabSmart: '智能',
       tabProfiles: '配置',
@@ -59,22 +58,43 @@
       expand: '展开全文',
       collapse: '收起',
       step2Title: '2. 粘贴网页端回复并校验',
-      replyPlaceholder: '将网页端 AI 的回复全文粘贴到此处（支持 ```json 操作块或直接自然语言结论）…',
+      replyPlaceholder: '将网页端 AI 的回复全文粘贴到此处（支持 Markdown 步骤格式、```json 操作块或直接自然语言结论）…',
       readClipboard: '读取剪贴板',
       submitReply: '校验并提交 (Ctrl+Enter)',
       repairTitle: '格式校验未通过（尚未执行）',
-      fixTagSubmit: '更新为本轮 tag 并提交',
+      fixTagSubmit: '更新为本轮编号并提交',
       copyRetry: '复制纠错提示词',
       artifactsTitle: '等待产物文件',
       incompleteDownloads: '检测到尚未下载完成的文件：',
       rescan: '重新扫描',
       profilesTitle: '网页 AI 模型配置',
       useProfile: '用于当前会话',
+      editProfile: '编辑',
+      editingProfile: '编辑模型配置',
       addProfile: '保存配置',
+      newProfileTitle: '新增 / 编辑模型配置',
+      resetProfileForm: '新建空白配置',
       profileId: '配置 ID',
       profileName: '显示名称',
       inputMode: '输入模式',
       maxFiles: '最大附件数',
+      maxFileSizeMb: '单文件上限 (MB)',
+      textBatchMaxChars: '单批最大字符',
+      contextWindow: '上下文窗口上限 (tokens)',
+      contextWindowHint: '向 DSH 汇报该模型的上下文上限；可按网页端模型实际容量调大（如 200K / 1M / 2M），防止 DSH 过早触发自动压缩或上下文超限。',
+      maxOutputTokens: '最大输出上限 (tokens)',
+      defaultContextMode: '默认同步模式',
+      supportsImages: '支持图片附件',
+      allowCheckpoint: '允许 Checkpoint 检查点模式',
+      requireExportConfirm: '外发文件前需人工确认清单',
+      protocolFormat: '协议格式',
+      protocolDefault: '默认通信协议',
+      protoMd: 'MD',
+      protoJson: 'JSON',
+      protoMdFull: 'Markdown（自然笔记・备选）',
+      protoJsonFull: 'JSON（标准代码块）',
+      protoInherit: '跟随全局',
+      protoHint: '默认使用结构更稳定的紧凑 JSON 代码块协议；Markdown 作为自然笔记备选，C++ 校验器同时兼容 JSON 与 MD 回复。',
       sessionsTitle: '持久化会话',
       auditTitle: '最近审计日志',
       noSessions: '暂无历史会话',
@@ -87,7 +107,7 @@
       seedColor: 'Material 3 主题色',
       language: '界面语言',
       aboutTitle: '关于插件',
-      aboutDesc: 'Reverse Proxy All (RPA) · 纯内嵌 C++17 Node-API 引擎，Apache-2.0 开源协议。零独立浏览器进程、本地权限与外发边界严格隔离。',
+      aboutDesc: '反代一切 (RPA) · 纯内嵌 C++17 Node-API 引擎，Apache-2.0 开源协议。零独立浏览器进程、本地权限与外发边界严格隔离。',
       copied: '已复制到剪贴板',
       copyFailed: '复制失败',
       submitted: '校验通过，已回传 DSH 继续执行',
@@ -128,6 +148,8 @@
       smartPhaseWaiting: '已转交网页大模型',
       cancelled: '已取消当前轮次等待',
       switchedMode: '已切换同步模式',
+      switchedProtoMd: '已切换为 Markdown 协议并重新生成提示词',
+      switchedProtoJson: '已切换为 JSON 协议并重新生成提示词',
       switchedNewChat: '已切换新网页对话（Full 模式）',
       profileSaved: '模型配置已保存',
       profileDeleted: '已删除配置',
@@ -138,7 +160,7 @@
       chars: '字符',
     },
     en: {
-      appTitle: 'Reverse Proxy All · RPA',
+      appTitle: 'RPA',
       appSub: 'Embedded Web AI Relay Plugin',
       fabIdle: 'RPA',
       fabWaiting: 'RPA Waiting',
@@ -166,22 +188,43 @@
       expand: 'Expand',
       collapse: 'Collapse',
       step2Title: '2. Paste Web AI Reply & Validate',
-      replyPlaceholder: 'Paste the full reply from your web AI chat here (```json action block or plain text answer)…',
+      replyPlaceholder: 'Paste the full reply from your web AI chat here (Markdown steps, ```json block, or plain text answer)…',
       readClipboard: 'Read Clipboard',
       submitReply: 'Validate & Submit (Ctrl+Enter)',
       repairTitle: 'Validation Failed (Not Executed)',
-      fixTagSubmit: 'Fix Tag to Current Turn & Submit',
+      fixTagSubmit: 'Fix Ref/Tag to Current Turn & Submit',
       copyRetry: 'Copy Retry Prompt',
       artifactsTitle: 'Waiting for Declared Artifacts',
       incompleteDownloads: 'Incomplete downloads detected:',
       rescan: 'Rescan',
       profilesTitle: 'Web AI Profiles',
       useProfile: 'Use in Session',
+      editProfile: 'Edit',
+      editingProfile: 'Edit Model Profile',
       addProfile: 'Save Profile',
+      newProfileTitle: 'Add / Edit Model Profile',
+      resetProfileForm: 'New Blank Profile',
       profileId: 'Profile ID',
       profileName: 'Display Name',
       inputMode: 'Input Mode',
       maxFiles: 'Max Files',
+      maxFileSizeMb: 'Max File Size (MB)',
+      textBatchMaxChars: 'Text Batch Max Chars',
+      contextWindow: 'Context Window Limit (tokens)',
+      contextWindowHint: 'Reported to DSH as the model context ceiling. Raise it (e.g. 200K / 1M / 2M) to match your web AI and prevent premature DSH auto-compaction.',
+      maxOutputTokens: 'Max Output Limit (tokens)',
+      defaultContextMode: 'Default Sync Mode',
+      supportsImages: 'Supports Image Attachments',
+      allowCheckpoint: 'Allow Checkpoint Mode',
+      requireExportConfirm: 'Require Outbound File Confirmation',
+      protocolFormat: 'Protocol',
+      protocolDefault: 'Default Protocol',
+      protoMd: 'MD',
+      protoJson: 'JSON',
+      protoMdFull: 'Markdown (Natural Notes · Optional)',
+      protoJsonFull: 'JSON (Standard Block)',
+      protoInherit: 'Follow Global',
+      protoHint: 'Compact JSON code block is the default for parsing stability; Markdown is available as a natural-notes alternative. C++ parser accepts both.',
       sessionsTitle: 'Persisted Sessions',
       auditTitle: 'Recent Audit Logs',
       noSessions: 'No sessions recorded yet',
@@ -194,7 +237,7 @@
       seedColor: 'Material 3 Seed Color',
       language: 'Language',
       aboutTitle: 'About Plugin',
-      aboutDesc: 'Reverse Proxy All (RPA) · Embedded C++17 Node-API engine, Apache-2.0. Zero standalone browser process; strict local/export security boundary.',
+      aboutDesc: 'RPA · Embedded C++17 Node-API engine, Apache-2.0. Zero standalone browser process; strict local/export security boundary.',
       copied: 'Copied to clipboard',
       copyFailed: 'Copy failed',
       submitted: 'Validated and handed back to DSH',
@@ -235,6 +278,8 @@
       smartPhaseWaiting: 'Waiting Web AI',
       cancelled: 'Turn wait cancelled',
       switchedMode: 'Sync mode updated',
+      switchedProtoMd: 'Switched to Markdown protocol & rebuilt prompt',
+      switchedProtoJson: 'Switched to JSON protocol & rebuilt prompt',
       switchedNewChat: 'Switched to new web chat (Full)',
       profileSaved: 'Profile saved',
       profileDeleted: 'Profile deleted',
@@ -247,6 +292,54 @@
   };
 
   const SEED_PRESETS = ['#3f51b5', '#673ab7', '#1976d2', '#00796b', '#2e7d32', '#c77700'];
+  const CTX_WINDOW_PRESETS = [
+    { label: '32K', value: 32000 },
+    { label: '64K', value: 64000 },
+    { label: '128K', value: 128000 },
+    { label: '200K', value: 200000 },
+    { label: '1M', value: 1000000 },
+    { label: '2M', value: 2000000 },
+  ];
+
+  function createEmptyProfileDraft() {
+    return {
+      editingExisting: false,
+      id: '',
+      displayName: '',
+      inputMode: 'plain_text',
+      maxFiles: '5',
+      maxFileSizeMb: '20',
+      textBatchMaxChars: '60000',
+      defaultContextMode: 'delta',
+      contextWindowEstimate: '128000',
+      maxOutputTokens: '16384',
+      protocolFormat: 'inherit',
+      supportsImages: false,
+      allowCheckpoint: true,
+      requireExportConfirmation: true,
+      repairMode: 'pure',
+      maxZipTotalMb: 50,
+      maxZipFiles: 200,
+      reserveAggregateSlot: true,
+      zipPromptPlacement: 'textbox_only',
+      downloadableFiles: true,
+      outputImages: false,
+      autoReadClipboard: false,
+    };
+  }
+
+  function formatTokensShort(n) {
+    const v = Number(n) || 0;
+    if (v >= 1000000) {
+      const m = v / 1000000;
+      return (Number.isInteger(m) ? String(m) : m.toFixed(1)) + 'M';
+    }
+    if (v >= 1000) {
+      const k = v / 1000;
+      return (Number.isInteger(k) ? String(k) : Math.round(k)) + 'K';
+    }
+    return String(v);
+  }
 
   const state = {
     open: false,
@@ -258,15 +351,153 @@
     drafts: Object.create(null),
     lastValidationErr: null,
     lang: 'zh',
+    protocolFormat: 'json',
     themeMode: 'system',
     themeSeed: '#3f51b5',
     submitting: false,
     auditLogs: [],
     smartConfig: null,
+    smartDraft: null,
     smartModels: [],
     smartTestResult: null,
     smartTesting: false,
+    profileDraft: createEmptyProfileDraft(),
   };
+
+  let refreshSeq = 0;
+  let refreshInFlight = false;
+
+  const DEFAULT_SMART_CFG = {
+    source: 'dsh',
+    dshProvider: '',
+    dshModel: '',
+    openaiBaseUrl: 'http://127.0.0.1:11434/v1',
+    openaiModel: '',
+    openaiApiKeySet: false,
+    openaiApiKeyMasked: '',
+    openaiApiKeyInput: '',
+    enableReadOnlyRecon: true,
+    enableProtocolTranslation: true,
+    enableMechanicalExec: true,
+    maxReconSteps: 3,
+    maxExecSteps: 6,
+    maxConsecutiveErrors: 2,
+  };
+
+  function getEffectiveSmartForm() {
+    return Object.assign({}, DEFAULT_SMART_CFG, state.smartConfig || {}, state.smartDraft || {});
+  }
+
+  function fixTurnTagFenceAware(sourceText, expectedTag, lang) {
+    const lines = sourceText.split(/\r?\n/);
+    const mdAnchorRe =
+      /^(\s*(?:>\s*)*(?:[-*]\s+)?(?:\*\*)?(?:编号|记录号|参考号|轮次编号|记号|标识|ref|reference|tag|turn[\s_-]?ref|record)(?:\*\*)?\s*[:：]\s*(?:\*\*)?`?)([^`\r\n*]+)(`?)/i;
+    const mdStepRe = /^\s*#{1,3}\s+(?:\*\*)?(?:步骤|操作|动作|执行|step|action|call|tool)\b/i;
+
+    let inFence = false;
+    let fenceChar = '';
+    let fenceCount = 0;
+    let fenceIndent = 0;
+    let firstMdAnchorIdx = -1;
+    let hasMdSteps = false;
+    let jsonFenceStartLine = -1;
+    let jsonFenceEndLine = -1;
+
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      if (inFence) {
+        const closeMax = Math.max(3, fenceIndent + 1);
+        const closeRe = new RegExp(`^ {0,${closeMax}}${fenceChar}{${fenceCount},}\\s*$`);
+        if (closeRe.test(line)) {
+          if (jsonFenceStartLine >= 0 && jsonFenceEndLine < 0) jsonFenceEndLine = i;
+          inFence = false;
+        }
+        continue;
+      }
+      const mOpen = /^( {0,4})(`{3,}|~{3,})(.*)$/.exec(line);
+      if (mOpen && !(mOpen[2][0] === '`' && mOpen[3].includes('`'))) {
+        inFence = true;
+        fenceIndent = mOpen[1].length;
+        fenceChar = mOpen[2][0];
+        fenceCount = mOpen[2].length;
+        const info = mOpen[3].trim().toLowerCase().split(/\s+/)[0] || '';
+        if (jsonFenceStartLine < 0 && !hasMdSteps && (info === '' || info === 'json' || info === 'jsonc')) {
+          jsonFenceStartLine = i + 1;
+        }
+        continue;
+      }
+      if (firstMdAnchorIdx < 0 && mdAnchorRe.test(line)) {
+        firstMdAnchorIdx = i;
+      }
+      if (mdStepRe.test(line)) {
+        hasMdSteps = true;
+      }
+    }
+
+    // 1. Replace an existing top-level (outside-fence) Markdown anchor line first.
+    if (firstMdAnchorIdx >= 0) {
+      lines[firstMdAnchorIdx] = lines[firstMdAnchorIdx].replace(
+        mdAnchorRe,
+        (_m, p1, _oldVal, p3) => `${p1}${expectedTag}${p3 || ''}`,
+      );
+      return lines.join('\n');
+    }
+
+    // 2. If outside-fence Markdown step headings exist without an anchor, prepend a top-level anchor.
+    if (hasMdSteps) {
+      return `${lang === 'en' ? 'Ref: ' : '编号：'}${expectedTag}\n\n${sourceText}`;
+    }
+
+    // 3. Otherwise, locate a top-level JSON control object (inside ```json, Markdown-escaped \`\`\`json, or embedded JSON) and update/inject `"tag"`.
+    const patchJsonControl = (jsonChunk) => {
+      const tagRe = /"tag"\s*:\s*"[^"]*"/;
+      if (tagRe.test(jsonChunk)) {
+        return jsonChunk.replace(tagRe, () => `"tag":"${expectedTag}"`);
+      }
+      const escTagRe = /\\"tag\\"\s*:\s*\\"[^"\\]*\\"/;
+      if (escTagRe.test(jsonChunk)) {
+        return jsonChunk.replace(escTagRe, () => `\\"tag\\":\\"${expectedTag}\\"`);
+      }
+      const openIdx = jsonChunk.indexOf('{');
+      if (openIdx >= 0) {
+        return `${jsonChunk.slice(0, openIdx + 1)}"tag":"${expectedTag}",${jsonChunk.slice(openIdx + 1)}`;
+      }
+      return null;
+    };
+
+    if (jsonFenceStartLine >= 0 && jsonFenceEndLine > jsonFenceStartLine) {
+      const body = lines.slice(jsonFenceStartLine, jsonFenceEndLine).join('\n');
+      if (body.trim().startsWith('{')) {
+        const patched = patchJsonControl(body);
+        if (patched !== null) {
+          return [
+            ...lines.slice(0, jsonFenceStartLine),
+            patched,
+            ...lines.slice(jsonFenceEndLine),
+          ].join('\n');
+        }
+      }
+    }
+
+    // Handle Markdown-escaped JSON fences (`\`\`\`json\` or `\`\`\`json`)
+    if (/^ {0,4}(?:\\`){3,}jsonc?\\?\s*(?:\r?\n|$)/im.test(sourceText)) {
+      const patched = patchJsonControl(sourceText);
+      if (patched !== null) return patched;
+    }
+
+    if (sourceText.trim().startsWith('{')) {
+      const patched = patchJsonControl(sourceText);
+      if (patched !== null) return patched;
+    }
+
+    // Handle unfenced embedded JSON control objects (e.g. `json\n{"tag":"...", "calls":[...]}`)
+    if (/"tag"\s*:\s*"[^"]*"/.test(sourceText) && /"(?:calls|done|ask|protocol)"\s*:/.test(sourceText)) {
+      const patched = patchJsonControl(sourceText);
+      if (patched !== null) return patched;
+    }
+
+    return `${lang === 'en' ? 'Ref: ' : '编号：'}${expectedTag}\n\n${sourceText}`;
+  }
 
   function t(key) {
     const table = I18N[state.lang] || I18N.zh;
@@ -403,10 +634,10 @@
   root.innerHTML =
     '<button class="rpa-fab" id="rpa-fab" type="button"></button>' +
     '<div class="rpa-backdrop" id="rpa-backdrop"></div>' +
-    '<aside class="rpa-drawer" id="rpa-drawer" role="dialog" aria-label="Reverse Proxy All">' +
+    '<aside class="rpa-drawer" id="rpa-drawer" role="dialog" aria-label="RPA">' +
       '<div class="rpa-header">' +
         '<div class="rpa-brand">' +
-          '<div class="rpa-brand-mark">' + icon('swap_horiz', 18) + '</div>' +
+          '<img class="rpa-brand-icon" src="/dsh-rpa/icon.png" alt="RPA" width="30" height="30" />' +
           '<div><div class="rpa-brand-title" id="rpa-title"></div><div class="rpa-brand-sub" id="rpa-sub"></div></div>' +
         '</div>' +
         '<div class="rpa-header-actions">' +
@@ -478,11 +709,12 @@
     const fab = $('rpa-fab');
     const active = getActiveTurns();
     const runningSmart = getRunningSmartSession();
+    const brandImg = '<img class="rpa-fab-icon" src="/dsh-rpa/icon.png" alt="" width="20" height="20" />';
     if (active.length > 0) {
       fab.classList.add('has-active');
       fab.innerHTML =
+        brandImg +
         '<span class="rpa-fab-pulse"></span>' +
-        icon('swap_horiz', 18) +
         '<span>' + esc(t('fabWaiting')) + '</span>' +
         '<span class="rpa-fab-badge">' + active.length + '</span>';
     } else if (runningSmart) {
@@ -493,12 +725,13 @@
           ? t('smartPhaseTranslate')
           : t('smartPhaseExec') + ' ' + runningSmart.execSteps + '/' + runningSmart.maxExecSteps;
       fab.innerHTML =
+        brandImg +
         '<span class="rpa-fab-pulse"></span>' +
-        icon('sync', 17) +
+        icon('sync', 16) +
         '<span>' + esc(label) + '</span>';
     } else {
       fab.classList.remove('has-active');
-      fab.innerHTML = icon('swap_horiz', 18) + '<span>' + esc(t('fabIdle')) + '</span>';
+      fab.innerHTML = brandImg + '<span>' + esc(t('fabIdle')) + '</span>';
     }
   }
 
@@ -506,7 +739,7 @@
     $('rpa-title').textContent = t('appTitle');
     $('rpa-sub').textContent = t('appSub');
     const tabs = [
-      { id: 'relay', icon: 'swap_horiz', label: t('tabRelay') },
+      { id: 'relay', icon: 'content_paste', label: t('tabRelay') },
       { id: 'smart', icon: 'sync', label: t('tabSmart') },
       { id: 'profiles', icon: 'tune', label: t('tabProfiles') },
       { id: 'sessions', icon: 'history', label: t('tabSessions') },
@@ -536,7 +769,7 @@
           '</div>' +
           '<div style="font-size:12px">' + esc(running.lastNote || '') + '</div>' +
           '<div><button class="rpa-btn rpa-btn-sm rpa-btn-primary" data-act="smart-escalate" data-smart-session="' + esc(running.hostSessionId) + '" type="button">' +
-            icon('swap_horiz', 14) + '<span>' + esc(t('smartEscalate')) + '</span></button></div>' +
+            icon('send', 14) + '<span>' + esc(t('smartEscalate')) + '</span></button></div>' +
         '</div>'
       );
     }
@@ -565,7 +798,7 @@
       return (
         smartBanner +
         '<div class="rpa-card rpa-empty">' +
-          icon('swap_horiz', 34) +
+          icon('content_paste', 34) +
           '<div style="font-weight:700;color:var(--md-on-surface)">' + esc(t('noActiveTitle')) + '</div>' +
           '<div class="rpa-muted">' + esc(t('noActiveDesc')) + '</div>' +
         '</div>'
@@ -578,6 +811,7 @@
     const warnings = Array.isArray(turn.warnings) ? turn.warnings : [];
     const uploads = Array.isArray(turn.upload_files) ? turn.upload_files : [];
     const mode = turn.sync_mode || 'delta';
+    const proto = turn.protocol_format || state.protocolFormat || 'json';
     const html = [];
     if (smartBanner) html.push(smartBanner);
 
@@ -589,12 +823,16 @@
       ).join('') + '</div>');
     }
 
-    // Turn Status & Context Sync Bar
+    // Turn Status, Protocol Format & Context Sync Bar
     html.push(
       '<div class="rpa-card">' +
         '<div class="rpa-row-between">' +
           '<div class="rpa-row">' + statusBadge(turn.status) + '<span class="rpa-chip rpa-mono">' + esc(tag) + '</span></div>' +
-          '<span class="rpa-chip">' + esc(mode.toUpperCase()) + '</span>' +
+          '<div class="rpa-seg" title="' + esc(t('protocolFormat')) + '">' +
+            [['json', t('protoJson')], ['md', t('protoMd')]].map(([pf, label]) =>
+              '<button type="button" data-proto-format="' + pf + '" class="' + (proto === pf ? 'active' : '') + '">' + esc(label) + '</button>'
+            ).join('') +
+          '</div>' +
         '</div>' +
         '<div class="rpa-row-between">' +
           '<div class="rpa-seg">' +
@@ -646,12 +884,12 @@
       );
     }
 
-    // Validation Error & Retry Prompt Card
-    if (turn.status === 'NEED_REPAIR' || (state.lastValidationErr && state.lastValidationErr.turnId === turn.turn_id)) {
+    // Validation Error & Retry Prompt Card (never shown when WAITING_ARTIFACTS)
+    if (turn.status !== 'WAITING_ARTIFACTS' && (turn.status === 'NEED_REPAIR' || (state.lastValidationErr && state.lastValidationErr.turnId === turn.turn_id))) {
       const errCode = turn.error_code || (state.lastValidationErr && state.lastValidationErr.code) || 'VALIDATION_ERROR';
       const errMsg = turn.error_message || (state.lastValidationErr && state.lastValidationErr.msg) || '';
       const retryPrompt = turn.retry_prompt || (state.lastValidationErr && state.lastValidationErr.retryPrompt) || '';
-      const isTagMismatch = (errCode === 'TURN_MISMATCH' || errCode === 'NONCE_MISMATCH' || errCode === 'INVALID_TAG');
+      const isTagMismatch = (errCode === 'SESSION_MISMATCH' || errCode === 'TURN_MISMATCH' || errCode === 'NONCE_MISMATCH' || errCode === 'INVALID_TAG');
       html.push(
         '<div class="rpa-card rpa-card-error">' +
           '<div class="rpa-section-title" style="color:inherit">' + icon('error', 16) + '<span>' + esc(t('repairTitle')) + ' [' + esc(errCode) + ']</span></div>' +
@@ -700,21 +938,7 @@
   }
 
   function renderSmartTab() {
-    const cfg = state.smartConfig || {
-      source: 'dsh',
-      dshProvider: '',
-      dshModel: '',
-      openaiBaseUrl: 'http://127.0.0.1:11434/v1',
-      openaiModel: '',
-      openaiApiKeySet: false,
-      openaiApiKeyMasked: '',
-      enableReadOnlyRecon: true,
-      enableProtocolTranslation: true,
-      enableMechanicalExec: true,
-      maxReconSteps: 3,
-      maxExecSteps: 6,
-      maxConsecutiveErrors: 2,
-    };
+    const cfg = getEffectiveSmartForm();
     const smartSnap = state.dashboard && state.dashboard.smart;
     const isReady = Boolean(smartSnap && smartSnap.configured);
     const backendLabel = (smartSnap && smartSnap.backendLabel) || '';
@@ -752,7 +976,7 @@
         '</div>' +
         '<div class="rpa-field"><label>' + esc(t('smartApiKey')) + '</label>' +
           '<div class="rpa-row">' +
-            '<input class="rpa-input" style="flex:1" id="rpa-smart-api-key" type="password" value="" placeholder="' +
+            '<input class="rpa-input" style="flex:1" id="rpa-smart-api-key" type="password" value="' + esc(cfg.openaiApiKeyInput || '') + '" placeholder="' +
               esc(cfg.openaiApiKeySet ? (t('smartApiKeySaved') + cfg.openaiApiKeyMasked) : 'sk-...') + '" />' +
             (cfg.openaiApiKeySet ? '<button class="rpa-btn rpa-btn-sm rpa-btn-danger" data-act="smart-clear-key" type="button">' + esc(t('smartClearKey')) + '</button>' : '') +
           '</div>' +
@@ -763,7 +987,7 @@
     const testBanner = testRes
       ? '<div class="rpa-card ' + (testRes.ok ? '' : 'rpa-card-error') + '" style="padding:8px 10px;font-size:12px">' +
           '<div><strong>' + esc(testRes.ok ? 'OK' : 'FAILED') + '</strong> · ' + esc(testRes.backendLabel || '') + ' (' + esc(testRes.latencyMs) + ' ms)</div>' +
-          '<div class="rpa-mono" style="margin-top:2px">' + esc(testRes.ok ? (testRes.replyPreview || 'pong') : (testRes.error || '')) + '</div>' +
+          '<div class="rpa-mono" style="margin-top:2px">' + esc(testRes.ok ? (testRes.replyPreview || '(empty)') : (testRes.error || '')) + '</div>' +
         '</div>'
       : '';
 
@@ -812,18 +1036,27 @@
     const builtInIds = new Set(['rpa-text', 'rpa-files', 'rpa-zip', 'rpa-smart']);
     const listHtml = profiles.map((p) => {
       const inp = (p && p.input) || {};
+      const ctxCfg = (p && p.context) || {};
+      const protoCfg = (p && p.protocol) || {};
+      const protoFmt = protoCfg.format || p.protocol_format || 'inherit';
+      const protoLabel = protoFmt === 'md' ? 'MD' : (protoFmt === 'json' ? 'JSON' : t('protoInherit'));
       const mode = inp.mode || p.input_mode || 'plain_text';
       const maxFiles = inp.max_files != null ? inp.max_files : (p.max_files != null ? p.max_files : 5);
+      const batchChars = inp.text_batch_max_chars != null ? inp.text_batch_max_chars : 60000;
+      const ctxWin = ctxCfg.context_window_estimate != null ? ctxCfg.context_window_estimate : 128000;
+      const maxOut = ctxCfg.max_output_tokens != null ? ctxCfg.max_output_tokens : 16384;
+      const defSync = ctxCfg.default_mode || 'delta';
       const supImg = inp.supports_images != null ? inp.supports_images : Boolean(p.supports_images);
       const supZip = inp.supports_zip != null ? inp.supports_zip : Boolean(p.supports_zip);
       return (
         '<div class="rpa-list-item">' +
           '<div class="rpa-row-between">' +
             '<div><strong>' + esc(p.display_name) + '</strong> <span class="rpa-mono rpa-muted">(' + esc(p.id) + ')</span></div>' +
-            '<span class="rpa-chip">' + esc(mode) + '</span>' +
+            '<div class="rpa-row"><span class="rpa-chip rpa-chip-primary">ctx ' + esc(formatTokensShort(ctxWin)) + '</span><span class="rpa-chip">' + esc(protoLabel) + '</span><span class="rpa-chip">' + esc(mode) + '</span></div>' +
           '</div>' +
-          '<div class="rpa-muted">max_files=' + esc(maxFiles) + ' · images=' + esc(supImg) + ' · zip=' + esc(supZip) + '</div>' +
+          '<div class="rpa-muted">out=' + esc(formatTokensShort(maxOut)) + ' · sync=' + esc(defSync) + ' · batch=' + esc(formatTokensShort(batchChars)) + ' · max_files=' + esc(maxFiles) + ' · img=' + esc(supImg) + ' · zip=' + esc(supZip) + '</div>' +
           '<div class="rpa-row">' +
+            '<button class="rpa-btn rpa-btn-sm" data-edit-profile="' + esc(p.id) + '" type="button">' + icon('tune', 14) + '<span>' + esc(t('editProfile')) + '</span></button>' +
             (activeTurn ? '<button class="rpa-btn rpa-btn-sm rpa-btn-tonal" data-use-profile="' + esc(p.id) + '" type="button">' + esc(t('useProfile')) + '</button>' : '') +
             (!builtInIds.has(p.id) ? '<button class="rpa-btn rpa-btn-sm rpa-btn-danger" data-del-profile="' + esc(p.id) + '" type="button">' + icon('delete', 14) + '</button>' : '') +
           '</div>' +
@@ -831,28 +1064,73 @@
       );
     }).join('');
 
+    const pd = state.profileDraft || createEmptyProfileDraft();
+    const curCtxNum = parseInt(String(pd.contextWindowEstimate || '128000'), 10) || 128000;
+    const isBuiltInEditing = Boolean(pd.editingExisting && builtInIds.has(pd.id));
     return (
       '<div class="rpa-card">' +
         '<div class="rpa-section-title">' + icon('tune', 16) + '<span>' + esc(t('profilesTitle')) + '</span></div>' +
         '<div class="rpa-list">' + listHtml + '</div>' +
       '</div>' +
-      '<div class="rpa-card">' +
-        '<div class="rpa-section-title">' + icon('add', 16) + '<span>' + esc(t('addProfile')) + '</span></div>' +
+      '<div class="rpa-card" id="rpa-prof-editor">' +
+        '<div class="rpa-row-between">' +
+          '<div class="rpa-section-title">' + icon(pd.editingExisting ? 'tune' : 'add', 16) + '<span>' + esc(pd.editingExisting ? (t('editingProfile') + ': ' + pd.id) : t('newProfileTitle')) + '</span></div>' +
+          (pd.editingExisting ? '<button class="rpa-btn rpa-btn-sm" data-act="reset-profile-form" type="button">' + esc(t('resetProfileForm')) + '</button>' : '') +
+        '</div>' +
         '<div class="rpa-row">' +
-          '<div class="rpa-field"><label>' + esc(t('profileId')) + '</label><input class="rpa-input" id="rpa-prof-id" placeholder="my-web-model" /></div>' +
-          '<div class="rpa-field"><label>' + esc(t('profileName')) + '</label><input class="rpa-input" id="rpa-prof-name" placeholder="My Web AI" /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('profileId')) + '</label><input class="rpa-input" id="rpa-prof-id" value="' + esc(pd.id || '') + '" placeholder="my-web-model"' + (isBuiltInEditing ? ' readonly' : '') + ' /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('profileName')) + '</label><input class="rpa-input" id="rpa-prof-name" value="' + esc(pd.displayName || '') + '" placeholder="My Web AI" /></div>' +
+        '</div>' +
+        '<div class="rpa-row">' +
+          '<div class="rpa-field"><label>' + esc(t('contextWindow')) + '</label>' +
+            '<input class="rpa-input" id="rpa-prof-ctx-window" type="number" min="8000" max="10000000" step="1000" value="' + esc(pd.contextWindowEstimate || '128000') + '" />' +
+          '</div>' +
+          '<div class="rpa-field"><label>' + esc(t('maxOutputTokens')) + '</label>' +
+            '<input class="rpa-input" id="rpa-prof-max-output" type="number" min="1024" max="1000000" step="1024" value="' + esc(pd.maxOutputTokens || '16384') + '" />' +
+          '</div>' +
+        '</div>' +
+        '<div class="rpa-preset-row">' +
+          CTX_WINDOW_PRESETS.map((pr) =>
+            '<button type="button" class="rpa-preset-btn' + (curCtxNum === pr.value ? ' active' : '') + '" data-ctx-preset="' + pr.value + '">' + esc(pr.label) + '</button>'
+          ).join('') +
+        '</div>' +
+        '<div class="rpa-muted">' + esc(t('contextWindowHint')) + '</div>' +
+        '<div class="rpa-row">' +
+          '<div class="rpa-field"><label>' + esc(t('defaultContextMode')) + '</label>' +
+            '<select class="rpa-select" id="rpa-prof-ctx-mode">' +
+              '<option value="delta"' + ((pd.defaultContextMode || 'delta') === 'delta' ? ' selected' : '') + '>delta</option>' +
+              '<option value="full"' + (pd.defaultContextMode === 'full' ? ' selected' : '') + '>full</option>' +
+              '<option value="checkpoint"' + (pd.defaultContextMode === 'checkpoint' ? ' selected' : '') + '>checkpoint</option>' +
+            '</select>' +
+          '</div>' +
+          '<div class="rpa-field"><label>' + esc(t('protocolFormat')) + '</label>' +
+            '<select class="rpa-select" id="rpa-prof-proto">' +
+              '<option value="inherit"' + ((pd.protocolFormat || 'inherit') === 'inherit' ? ' selected' : '') + '>' + esc(t('protoInherit')) + '</option>' +
+              '<option value="json"' + (pd.protocolFormat === 'json' ? ' selected' : '') + '>' + esc(t('protoJsonFull')) + '</option>' +
+              '<option value="md"' + (pd.protocolFormat === 'md' ? ' selected' : '') + '>' + esc(t('protoMdFull')) + '</option>' +
+            '</select>' +
+          '</div>' +
         '</div>' +
         '<div class="rpa-row">' +
           '<div class="rpa-field"><label>' + esc(t('inputMode')) + '</label>' +
             '<select class="rpa-select" id="rpa-prof-mode">' +
-              '<option value="plain_text">plain_text</option>' +
-              '<option value="limited_files">limited_files</option>' +
-              '<option value="zip_store">zip_store</option>' +
+              '<option value="plain_text"' + ((pd.inputMode || 'plain_text') === 'plain_text' ? ' selected' : '') + '>plain_text</option>' +
+              '<option value="limited_files"' + (pd.inputMode === 'limited_files' ? ' selected' : '') + '>limited_files</option>' +
+              '<option value="zip_store"' + (pd.inputMode === 'zip_store' ? ' selected' : '') + '>zip_store</option>' +
             '</select>' +
           '</div>' +
-          '<div class="rpa-field"><label>' + esc(t('maxFiles')) + '</label><input class="rpa-input" id="rpa-prof-maxfiles" type="number" min="1" max="50" value="5" /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('maxFiles')) + '</label><input class="rpa-input" id="rpa-prof-maxfiles" type="number" min="1" max="100" value="' + esc(pd.maxFiles || '5') + '" /></div>' +
         '</div>' +
-        '<div><button class="rpa-btn rpa-btn-primary" data-act="save-profile" type="button">' + icon('add', 15) + '<span>' + esc(t('addProfile')) + '</span></button></div>' +
+        '<div class="rpa-row">' +
+          '<div class="rpa-field"><label>' + esc(t('textBatchMaxChars')) + '</label><input class="rpa-input" id="rpa-prof-batch-chars" type="number" min="4000" max="1000000" step="1000" value="' + esc(pd.textBatchMaxChars || '60000') + '" /></div>' +
+          '<div class="rpa-field"><label>' + esc(t('maxFileSizeMb')) + '</label><input class="rpa-input" id="rpa-prof-maxmb" type="number" min="1" max="500" value="' + esc(pd.maxFileSizeMb || '20') + '" /></div>' +
+        '</div>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-prof-images"' + (pd.supportsImages ? ' checked' : '') + ' /><span>' + esc(t('supportsImages')) + '</span></label>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-prof-checkpoint"' + (pd.allowCheckpoint !== false ? ' checked' : '') + ' /><span>' + esc(t('allowCheckpoint')) + '</span></label>' +
+        '<label class="rpa-check-row"><input type="checkbox" id="rpa-prof-confirm"' + (pd.requireExportConfirmation !== false ? ' checked' : '') + ' /><span>' + esc(t('requireExportConfirm')) + '</span></label>' +
+        '<div class="rpa-row">' +
+          '<button class="rpa-btn rpa-btn-primary" data-act="save-profile" type="button">' + icon('check_circle', 15) + '<span>' + esc(t('addProfile')) + '</span></button>' +
+        '</div>' +
       '</div>'
     );
   }
@@ -864,7 +1142,7 @@
       : sessions.slice(0, 20).map((s) =>
           '<div class="rpa-list-item">' +
             '<div class="rpa-row-between"><span class="rpa-mono" style="font-weight:700">' + esc(s.session_id) + '</span><span class="rpa-chip">' + esc(s.host_type) + ' · #' + esc(s.current_turn) + '</span></div>' +
-            '<div class="rpa-muted">' + esc(s.profile_id) + ' · ' + esc(s.context_mode) + ' · ' + esc(s.updated_at || '') + '</div>' +
+            '<div class="rpa-muted">' + esc(s.profile_id) + ' · ' + esc(s.context_mode) + ' · ' + esc((s.protocol_format || 'json').toUpperCase()) + ' · ' + esc(s.updated_at || '') + '</div>' +
           '</div>'
         ).join('');
 
@@ -884,7 +1162,7 @@
   }
 
   function renderSettingsTab() {
-    const ver = (state.dashboard && state.dashboard.version) || '0.0.1';
+    const ver = (state.dashboard && state.dashboard.version) || '0.1.1';
     return (
       '<div class="rpa-card">' +
         '<div class="rpa-section-title">' + icon('palette', 16) + '<span>' + esc(t('themeTitle')) + '</span></div>' +
@@ -910,9 +1188,19 @@
             '<button type="button" data-lang="en" class="' + (state.lang === 'en' ? 'active' : '') + '">English</button>' +
           '</div>' +
         '</div>' +
+        '<div class="rpa-field"><label>' + esc(t('protocolDefault')) + '</label>' +
+          '<div class="rpa-seg">' +
+            '<button type="button" data-default-proto="json" class="' + (state.protocolFormat === 'json' ? 'active' : '') + '">' + esc(t('protoJsonFull')) + '</button>' +
+            '<button type="button" data-default-proto="md" class="' + (state.protocolFormat === 'md' ? 'active' : '') + '">' + esc(t('protoMdFull')) + '</button>' +
+          '</div>' +
+          '<div class="rpa-muted" style="margin-top:4px">' + esc(t('protoHint')) + '</div>' +
+        '</div>' +
       '</div>' +
       '<div class="rpa-card">' +
-        '<div class="rpa-section-title">' + icon('info', 16) + '<span>' + esc(t('aboutTitle')) + ' (v' + esc(ver) + ')</span></div>' +
+        '<div class="rpa-about-brand">' +
+          '<img class="rpa-brand-icon" src="/dsh-rpa/icon.png" alt="RPA" width="28" height="28" />' +
+          '<div class="rpa-section-title">' + esc(t('aboutTitle')) + ' (v' + esc(ver) + ')</div>' +
+        '</div>' +
         '<div class="rpa-muted">' + esc(t('aboutDesc')) + '</div>' +
       '</div>'
     );
@@ -929,22 +1217,20 @@
     // (if a brand-new turn arrives or status transitions, always re-render immediately!).
     const activeEl = shadow.activeElement;
     const isTypingInReply = activeEl && activeEl.id === 'rpa-reply-input';
-    const isEditingProfile = state.tab === 'profiles' && activeEl && (
-      activeEl.id === 'rpa-prof-id' ||
-      activeEl.id === 'rpa-prof-name' ||
-      activeEl.id === 'rpa-prof-mode' ||
-      activeEl.id === 'rpa-prof-maxfiles'
-    );
+    const isEditingProfile = state.tab === 'profiles' && activeEl && typeof activeEl.id === 'string' && activeEl.id.startsWith('rpa-prof-');
     const isEditingSmart = state.tab === 'smart' && activeEl && typeof activeEl.id === 'string' && activeEl.id.startsWith('rpa-smart-');
+    const isPickingColor = state.tab === 'settings' && activeEl && activeEl.id === 'rpa-seed-picker';
     const turn = getSelectedTurn();
     const curTurnId = turn ? turn.turn_id : '';
     const curTurnStatus = turn ? turn.status : '';
     const turnChanged = (curTurnId !== lastRenderedTurnId || curTurnStatus !== lastRenderedTurnStatus);
     const smartSnap = state.dashboard && state.dashboard.smart;
     const runningSmart = getRunningSmartSession();
+    const turnArts = (turn && turn.artifacts) || {};
     const key = JSON.stringify({
       tab: state.tab,
       lang: state.lang,
+      proto: state.protocolFormat,
       theme: state.themeMode,
       seed: state.themeSeed,
       expanded: state.promptExpanded,
@@ -952,18 +1238,25 @@
       turnId: curTurnId,
       turnStatus: curTurnStatus,
       turnUpdated: turn ? turn.updated_at : '',
+      turnErr: turn ? (turn.error_code || '') : '',
       turnMode: turn ? turn.sync_mode : '',
+      turnProto: turn ? (turn.protocol_format || 'json') : '',
       turnPromptLen: turn && turn.prompt_text ? turn.prompt_text.length : 0,
+      artMissing: Array.isArray(turnArts.missing_declared) ? turnArts.missing_declared.length : 0,
+      artInc: Array.isArray(turnArts.incomplete_downloads) ? turnArts.incomplete_downloads.length : 0,
       activeCount: getActiveTurns().length,
       profilesCount: (state.dashboard && state.dashboard.profiles && state.dashboard.profiles.length) || 0,
+      profilesSig: (state.dashboard && Array.isArray(state.dashboard.profiles))
+        ? state.dashboard.profiles.map((p) => `${p.id}:${p.display_name}:${p.context && p.context.context_window_estimate}:${p.context && p.context.max_output_tokens}:${p.protocol && p.protocol.format}`).join('|')
+        : '',
       sessionsCount: (state.dashboard && state.dashboard.sessions && state.dashboard.sessions.length) || 0,
       auditCount: state.auditLogs.length,
       smartReady: Boolean(smartSnap && smartSnap.configured),
       smartLabel: (smartSnap && smartSnap.backendLabel) || '',
-      smartPhase: runningSmart ? (runningSmart.phase + ':' + runningSmart.reconSteps + ':' + runningSmart.execSteps) : '',
+      smartPhase: runningSmart ? (runningSmart.phase + ':' + runningSmart.reconSteps + ':' + runningSmart.execSteps + ':' + (runningSmart.lastNote || '')) : '',
       smartTesting: state.smartTesting,
     });
-    if (!force && (key === lastRenderKey || (isTypingInReply && state.tab === 'relay' && !turnChanged) || isEditingProfile || isEditingSmart)) {
+    if (!force && (key === lastRenderKey || (isTypingInReply && state.tab === 'relay' && !turnChanged) || isEditingProfile || isEditingSmart || isPickingColor)) {
       return;
     }
     lastRenderKey = key;
@@ -1001,14 +1294,20 @@
   function syncSettingsFromObject(s) {
     if (!s || typeof s !== 'object') return;
     if (s.language === 'zh' || s.language === 'en') state.lang = s.language;
+    if (s.protocol_format === 'md' || s.protocol_format === 'json') state.protocolFormat = s.protocol_format;
     if (s.theme_mode === 'system' || s.theme_mode === 'light' || s.theme_mode === 'dark') state.themeMode = s.theme_mode;
-    if (typeof s.theme_seed === 'string' && /^#[0-9a-fA-F]{6}$/.test(s.theme_seed)) state.themeSeed = s.theme_seed;
+    const pickingColor = shadow.activeElement && shadow.activeElement.id === 'rpa-seed-picker';
+    if (!pickingColor && typeof s.theme_seed === 'string' && /^#[0-9a-fA-F]{6}$/.test(s.theme_seed)) {
+      state.themeSeed = s.theme_seed;
+    }
   }
 
   async function refreshState(forceRender) {
+    const seq = ++refreshSeq;
+    refreshInFlight = true;
     try {
       const dash = await fetchDashboard();
-      if (!dash) return;
+      if (!dash || seq !== refreshSeq) return;
       state.dashboard = dash;
       syncSettingsFromObject(dash.settings);
       applyTheme(host);
@@ -1020,6 +1319,7 @@
             (newest.status === 'WAITING_USER_REPLY' || newest.status === 'EXPORT_READY')) {
           state.lastAutoOpenedTurnId = newest.turn_id;
           state.selectedTurnId = newest.turn_id;
+          if (!state.open) state.tab = 'relay';
           setDrawerOpen(true);
         }
       }
@@ -1030,14 +1330,20 @@
       }
     } catch {
       // Transient poll errors are ignored silently
+    } finally {
+      if (seq === refreshSeq) refreshInFlight = false;
     }
   }
 
   async function loadAuditLogs() {
-    const r = await rpc('GET', '/api/v1/audit');
-    if (r.ok && r.data && Array.isArray(r.data.logs)) {
-      state.auditLogs = r.data.logs;
-      renderBody(true);
+    try {
+      const r = await rpc('GET', '/api/v1/audit');
+      if (r.ok && r.data && Array.isArray(r.data.logs)) {
+        state.auditLogs = r.data.logs;
+        if (state.tab === 'sessions') renderBody(true);
+      }
+    } catch {
+      // ignore transient errors
     }
   }
 
@@ -1061,14 +1367,22 @@
         } else {
           showToast(t('submitted'));
         }
+      } else if (
+        (r.data && r.data.error_code === 'MISSING_ARTIFACTS') ||
+        (r.data && r.data.turn && r.data.turn.status === 'WAITING_ARTIFACTS')
+      ) {
+        // Validation succeeded and turn is now waiting for declared response artifacts (not a format error!).
+        state.lastValidationErr = null;
       } else {
         state.lastValidationErr = {
           turnId: turn.turn_id,
           code: (r.data && r.data.error_code) || 'VALIDATION_ERROR',
-          msg: (r.data && r.data.error_message) || 'Validation failed',
+          msg: (r.data && (r.data.error_message || r.data.error)) || 'Validation failed',
           retryPrompt: (r.data && r.data.validation && r.data.validation.retry_prompt) || (r.data && r.data.turn && r.data.turn.retry_prompt) || '',
         };
       }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
     } finally {
       state.submitting = false;
       await refreshState(true);
@@ -1096,23 +1410,83 @@
     renderBody(true);
     if (state.tab === 'sessions') void loadAuditLogs();
     if (state.tab === 'smart') {
-      void loadSmartConfigAndModels().then(() => renderBody(true));
+      void loadSmartConfigAndModels().then(() => {
+        if (state.tab === 'smart') renderBody(true);
+      });
     }
   });
 
+  function snapshotSmartDomToDraft() {
+    if (state.tab !== 'smart') return;
+    const cur = getEffectiveSmartForm();
+    const next = Object.assign({}, state.smartDraft || {});
+    next.source = cur.source || 'dsh';
+    if ($('rpa-smart-recon')) next.enableReadOnlyRecon = Boolean($('rpa-smart-recon').checked);
+    if ($('rpa-smart-translate')) next.enableProtocolTranslation = Boolean($('rpa-smart-translate').checked);
+    if ($('rpa-smart-exec')) next.enableMechanicalExec = Boolean($('rpa-smart-exec').checked);
+    if ($('rpa-smart-max-recon')) next.maxReconSteps = parseInt($('rpa-smart-max-recon').value || '3', 10) || 3;
+    if ($('rpa-smart-max-exec')) next.maxExecSteps = parseInt($('rpa-smart-max-exec').value || '6', 10) || 6;
+    if ($('rpa-smart-max-err')) next.maxConsecutiveErrors = parseInt($('rpa-smart-max-err').value || '2', 10) || 2;
+    if ($('rpa-smart-dsh-model')) {
+      const rawSel = $('rpa-smart-dsh-model').value || '';
+      const sep = rawSel.indexOf('::');
+      if (sep > 0) {
+        next.dshProvider = rawSel.slice(0, sep);
+        next.dshModel = rawSel.slice(sep + 2);
+      } else {
+        next.dshProvider = '';
+        next.dshModel = '';
+      }
+    }
+    if ($('rpa-smart-base-url')) next.openaiBaseUrl = $('rpa-smart-base-url').value;
+    if ($('rpa-smart-oai-model')) next.openaiModel = $('rpa-smart-oai-model').value;
+    if ($('rpa-smart-api-key')) next.openaiApiKeyInput = $('rpa-smart-api-key').value;
+    state.smartDraft = next;
+  }
+
+  function snapshotProfileDomToDraft() {
+    if (state.tab !== 'profiles') return;
+    const prev = state.profileDraft || createEmptyProfileDraft();
+    state.profileDraft = Object.assign({}, prev, {
+      id: $('rpa-prof-id') ? $('rpa-prof-id').value : (prev.id || ''),
+      displayName: $('rpa-prof-name') ? $('rpa-prof-name').value : (prev.displayName || ''),
+      inputMode: $('rpa-prof-mode') ? $('rpa-prof-mode').value : (prev.inputMode || 'plain_text'),
+      maxFiles: $('rpa-prof-maxfiles') ? $('rpa-prof-maxfiles').value : (prev.maxFiles || '5'),
+      maxFileSizeMb: $('rpa-prof-maxmb') ? $('rpa-prof-maxmb').value : (prev.maxFileSizeMb || '20'),
+      textBatchMaxChars: $('rpa-prof-batch-chars') ? $('rpa-prof-batch-chars').value : (prev.textBatchMaxChars || '60000'),
+      defaultContextMode: $('rpa-prof-ctx-mode') ? $('rpa-prof-ctx-mode').value : (prev.defaultContextMode || 'delta'),
+      contextWindowEstimate: $('rpa-prof-ctx-window') ? $('rpa-prof-ctx-window').value : (prev.contextWindowEstimate || '128000'),
+      maxOutputTokens: $('rpa-prof-max-output') ? $('rpa-prof-max-output').value : (prev.maxOutputTokens || '16384'),
+      protocolFormat: $('rpa-prof-proto') ? $('rpa-prof-proto').value : (prev.protocolFormat || 'inherit'),
+      supportsImages: $('rpa-prof-images') ? Boolean($('rpa-prof-images').checked) : Boolean(prev.supportsImages),
+      allowCheckpoint: $('rpa-prof-checkpoint') ? Boolean($('rpa-prof-checkpoint').checked) : prev.allowCheckpoint !== false,
+      requireExportConfirmation: $('rpa-prof-confirm') ? Boolean($('rpa-prof-confirm').checked) : prev.requireExportConfirmation !== false,
+    });
+  }
+
   $('rpa-body').addEventListener('input', (e) => {
-    if (e.target && e.target.id === 'rpa-reply-input') {
+    if (!e.target) return;
+    if (e.target.id === 'rpa-reply-input') {
       const turn = getSelectedTurn();
       if (turn) state.drafts[turn.turn_id] = e.target.value;
-    } else if (e.target && e.target.id === 'rpa-seed-picker') {
+    } else if (e.target.id === 'rpa-seed-picker') {
       state.themeSeed = e.target.value;
       applyTheme(host);
+    } else if (typeof e.target.id === 'string' && e.target.id.startsWith('rpa-smart-')) {
+      snapshotSmartDomToDraft();
+    } else if (typeof e.target.id === 'string' && e.target.id.startsWith('rpa-prof-')) {
+      snapshotProfileDomToDraft();
     }
   });
 
   $('rpa-body').addEventListener('change', (e) => {
-    if (e.target && e.target.id === 'rpa-seed-picker') {
+    if (!e.target) return;
+    if (e.target.id === 'rpa-seed-picker') {
       void persistSettings({ theme_seed: e.target.value });
+    } else if (typeof e.target.id === 'string' && e.target.id.startsWith('rpa-smart-')) {
+      snapshotSmartDomToDraft();
+    } else if (typeof e.target.id === 'string' && e.target.id.startsWith('rpa-prof-')) {
+      snapshotProfileDomToDraft();
     }
   });
 
@@ -1126,6 +1500,7 @@
   $('rpa-body').addEventListener('click', async (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
+    try {
 
     const selTurn = btn.getAttribute('data-select-turn');
     if (selTurn) {
@@ -1138,9 +1513,87 @@
     if (syncMode) {
       const turn = getSelectedTurn();
       if (!turn) return;
-      await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/context-mode`, { mode: syncMode });
-      showToast(t('switchedMode'));
+      const r = await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/context-mode`, { mode: syncMode });
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('switchedMode'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to switch mode');
+      }
       await refreshState(true);
+      return;
+    }
+
+    const protoFormat = btn.getAttribute('data-proto-format');
+    if (protoFormat) {
+      const turn = getSelectedTurn();
+      if (!turn) return;
+      const r = await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/protocol-format`, { format: protoFormat });
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(protoFormat === 'json' ? t('switchedProtoJson') : t('switchedProtoMd'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to switch protocol');
+      }
+      await refreshState(true);
+      return;
+    }
+
+    const defaultProto = btn.getAttribute('data-default-proto');
+    if (defaultProto) {
+      await persistSettings({ protocol_format: defaultProto });
+      return;
+    }
+
+    const editProf = btn.getAttribute('data-edit-profile');
+    if (editProf) {
+      const profiles = (state.dashboard && Array.isArray(state.dashboard.profiles)) ? state.dashboard.profiles : [];
+      const hit = profiles.find((p) => p && p.id === editProf);
+      if (hit) {
+        const inp = hit.input || {};
+        const ctxCfg = hit.context || {};
+        const outCfg = hit.output || {};
+        const repCfg = hit.repair || {};
+        const protoCfg = hit.protocol || {};
+        const secCfg = hit.security || {};
+        state.profileDraft = {
+          editingExisting: true,
+          id: hit.id || '',
+          displayName: hit.display_name || hit.id || '',
+          inputMode: inp.mode || 'plain_text',
+          maxFiles: String(inp.max_files != null ? inp.max_files : 5),
+          maxFileSizeMb: String(inp.max_file_size_mb != null ? inp.max_file_size_mb : 20),
+          textBatchMaxChars: String(inp.text_batch_max_chars != null ? inp.text_batch_max_chars : 60000),
+          defaultContextMode: ctxCfg.default_mode || 'delta',
+          contextWindowEstimate: String(ctxCfg.context_window_estimate != null ? ctxCfg.context_window_estimate : 128000),
+          maxOutputTokens: String(ctxCfg.max_output_tokens != null ? ctxCfg.max_output_tokens : 16384),
+          protocolFormat: protoCfg.format || 'inherit',
+          supportsImages: Boolean(inp.supports_images),
+          allowCheckpoint: ctxCfg.allow_checkpoint !== false,
+          requireExportConfirmation: secCfg.require_export_confirmation !== false,
+          repairMode: repCfg.mode || (hit.id === 'rpa-smart' ? 'smart' : 'pure'),
+          maxZipTotalMb: inp.max_zip_total_mb != null ? inp.max_zip_total_mb : 50,
+          maxZipFiles: inp.max_zip_files != null ? inp.max_zip_files : 200,
+          reserveAggregateSlot: inp.reserve_aggregate_slot !== false,
+          zipPromptPlacement: inp.zip_prompt_placement || 'textbox_only',
+          downloadableFiles: outCfg.downloadable_files !== false,
+          outputImages: Boolean(outCfg.images),
+          autoReadClipboard: Boolean(secCfg.auto_read_clipboard),
+        };
+        renderBody(true);
+        const editorEl = $('rpa-prof-editor');
+        if (editorEl && typeof editorEl.scrollIntoView === 'function') {
+          editorEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        }
+      }
+      return;
+    }
+
+    const ctxPreset = btn.getAttribute('data-ctx-preset');
+    if (ctxPreset) {
+      snapshotProfileDomToDraft();
+      state.profileDraft.contextWindowEstimate = ctxPreset;
+      renderBody(true);
       return;
     }
 
@@ -1148,16 +1601,25 @@
     if (useProf) {
       const turn = getSelectedTurn();
       if (!turn) return;
-      await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/profile`, { profile_id: useProf });
-      showToast(t('profileSwitched'));
+      const r = await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/profile`, { profile_id: useProf });
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('profileSwitched'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to switch profile');
+      }
       await refreshState(true);
       return;
     }
 
     const delProf = btn.getAttribute('data-del-profile');
     if (delProf) {
-      await rpc('DELETE', `/api/v1/profiles/${encodeURIComponent(delProf)}`);
-      showToast(t('profileDeleted'));
+      const r = await rpc('DELETE', `/api/v1/profiles/${encodeURIComponent(delProf)}`);
+      if (r.ok && r.data && r.data.ok) {
+        showToast(t('profileDeleted'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to delete profile');
+      }
       await refreshState(true);
       return;
     }
@@ -1182,37 +1644,32 @@
 
     const smartSource = btn.getAttribute('data-smart-source');
     if (smartSource) {
-      state.smartConfig = Object.assign({}, state.smartConfig || {}, { source: smartSource });
+      snapshotSmartDomToDraft();
+      state.smartDraft = Object.assign({}, state.smartDraft || {}, { source: smartSource });
       state.smartTestResult = null;
       renderBody(true);
       return;
     }
 
     const collectSmartPatch = () => {
-      const cfg = state.smartConfig || { source: 'dsh' };
+      snapshotSmartDomToDraft();
+      const cfg = getEffectiveSmartForm();
       const patch = {
         source: cfg.source || 'dsh',
-        enableReadOnlyRecon: Boolean($('rpa-smart-recon') ? $('rpa-smart-recon').checked : true),
-        enableProtocolTranslation: Boolean($('rpa-smart-translate') ? $('rpa-smart-translate').checked : true),
-        enableMechanicalExec: Boolean($('rpa-smart-exec') ? $('rpa-smart-exec').checked : true),
-        maxReconSteps: parseInt(($('rpa-smart-max-recon') && $('rpa-smart-max-recon').value) || '3', 10) || 3,
-        maxExecSteps: parseInt(($('rpa-smart-max-exec') && $('rpa-smart-max-exec').value) || '6', 10) || 6,
-        maxConsecutiveErrors: parseInt(($('rpa-smart-max-err') && $('rpa-smart-max-err').value) || '2', 10) || 2,
+        enableReadOnlyRecon: Boolean(cfg.enableReadOnlyRecon),
+        enableProtocolTranslation: Boolean(cfg.enableProtocolTranslation),
+        enableMechanicalExec: Boolean(cfg.enableMechanicalExec),
+        maxReconSteps: parseInt(String(cfg.maxReconSteps || 3), 10) || 3,
+        maxExecSteps: parseInt(String(cfg.maxExecSteps || 6), 10) || 6,
+        maxConsecutiveErrors: parseInt(String(cfg.maxConsecutiveErrors || 2), 10) || 2,
       };
       if (patch.source === 'dsh') {
-        const rawSel = ($('rpa-smart-dsh-model') && $('rpa-smart-dsh-model').value) || '';
-        const sep = rawSel.indexOf('::');
-        if (sep > 0) {
-          patch.dshProvider = rawSel.slice(0, sep);
-          patch.dshModel = rawSel.slice(sep + 2);
-        } else {
-          patch.dshProvider = '';
-          patch.dshModel = '';
-        }
+        patch.dshProvider = String(cfg.dshProvider || '');
+        patch.dshModel = String(cfg.dshModel || '');
       } else {
-        patch.openaiBaseUrl = ($('rpa-smart-base-url') && $('rpa-smart-base-url').value.trim()) || 'http://127.0.0.1:11434/v1';
-        patch.openaiModel = ($('rpa-smart-oai-model') && $('rpa-smart-oai-model').value.trim()) || '';
-        const keyInput = ($('rpa-smart-api-key') && $('rpa-smart-api-key').value.trim()) || '';
+        patch.openaiBaseUrl = String(cfg.openaiBaseUrl || '').trim() || 'http://127.0.0.1:11434/v1';
+        patch.openaiModel = String(cfg.openaiModel || '').trim();
+        const keyInput = String(cfg.openaiApiKeyInput || '').trim();
         if (keyInput) patch.openaiApiKey = keyInput;
       }
       return patch;
@@ -1221,19 +1678,25 @@
     const act = btn.getAttribute('data-act');
     if (act === 'smart-escalate') {
       const sid = btn.getAttribute('data-smart-session') || '';
-      await fetch('/dsh-rpa/smart-escalate', {
+      const resp = await fetch('/dsh-rpa/smart-escalate', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ hostSessionId: sid }),
       });
-      showToast(t('smartEscalated'));
+      if (resp.ok) {
+        showToast(t('smartEscalated'));
+      } else {
+        showToast('Failed to escalate');
+      }
       await refreshState(true);
       return;
     } else if (act === 'smart-refresh-models') {
+      snapshotSmartDomToDraft();
       await loadSmartConfigAndModels();
-      renderBody(true);
+      if (state.tab === 'smart') renderBody(true);
       return;
     } else if (act === 'smart-clear-key') {
+      snapshotSmartDomToDraft();
       const resp = await fetch('/dsh-rpa/smart-config', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -1242,9 +1705,12 @@
       if (resp.ok) {
         const d = await resp.json();
         if (d && d.config) state.smartConfig = d.config;
+        if (state.smartDraft) state.smartDraft.openaiApiKeyInput = '';
         state.smartTestResult = null;
         showToast(t('smartSaved'));
         await refreshState(true);
+      } else {
+        showToast('Failed to clear API key');
       }
       return;
     } else if (act === 'save-smart-config') {
@@ -1257,9 +1723,12 @@
       if (resp.ok) {
         const d = await resp.json();
         if (d && d.config) state.smartConfig = d.config;
+        state.smartDraft = null;
         state.smartTestResult = null;
         showToast(t('smartSaved'));
         await refreshState(true);
+      } else {
+        showToast('Failed to save smart config');
       }
       return;
     } else if (act === 'test-smart-model') {
@@ -1278,7 +1747,7 @@
         state.smartTestResult = { ok: false, latencyMs: 0, error: String(err) };
       } finally {
         state.smartTesting = false;
-        renderBody(true);
+        if (state.tab === 'smart') renderBody(true);
       }
       return;
     }
@@ -1293,8 +1762,7 @@
       const expectedTag = `${turn.session_id}/${turn.turn_number}/${turn.request_nonce}`;
       const sourceText = (state.drafts[turn.turn_id] || turn.raw_response || '').trim();
       if (!sourceText) return;
-      // Replace only the first envelope "tag" field so "tag":"..." inside file contents is never corrupted.
-      const fixed = sourceText.replace(/"tag"\s*:\s*"[^"]*"/, `"tag":"${expectedTag}"`);
+      const fixed = fixTurnTagFenceAware(sourceText, expectedTag, state.lang);
       state.drafts[turn.turn_id] = fixed;
       const ta = $('rpa-reply-input');
       if (ta) ta.value = fixed;
@@ -1307,20 +1775,43 @@
     } else if (act === 'open-art-dir' && turn) {
       await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/open-artifacts-dir`, {});
     } else if (act === 'approve-export' && turn) {
-      await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/approve-export`, {});
-      showToast(t('exportApproved'));
+      const r = await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/approve-export`, {});
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('exportApproved'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to approve export');
+      }
       await refreshState(true);
     } else if (act === 'new-chat' && turn) {
-      await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/new-web-chat`, {});
-      showToast(t('switchedNewChat'));
+      const r = await rpc('POST', `/api/v1/sessions/${encodeURIComponent(turn.session_id)}/new-web-chat`, {});
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('switchedNewChat'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to switch web chat');
+      }
       await refreshState(true);
     } else if (act === 'cancel-turn' && turn) {
-      await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/cancel`, { reason: 'Cancelled in RPA drawer' });
-      showToast(t('cancelled'));
+      const r = await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/cancel`, { reason: 'Cancelled in RPA drawer' });
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('cancelled'));
+      } else {
+        showToast((r.data && (r.data.error || r.data.error_message)) || 'Failed to cancel turn');
+      }
       await refreshState(true);
     } else if (act === 'rescan' && turn) {
-      await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/rescan`, {});
-      showToast(t('rescanDone'));
+      const r = await rpc('POST', `/api/v1/turns/${encodeURIComponent(turn.turn_id)}/rescan`, {});
+      if (r.ok && r.data && r.data.ok) {
+        state.lastValidationErr = null;
+        showToast(t('rescanDone'));
+      } else if (r.data && r.data.error_code === 'MISSING_ARTIFACTS') {
+        state.lastValidationErr = null;
+        showToast(t('rescanDone'));
+      } else {
+        showToast((r.data && (r.data.error_message || r.data.error)) || 'Rescan failed');
+      }
       await refreshState(true);
     } else if (act === 'read-clip' && turn) {
       const r = await rpc('GET', '/api/v1/clipboard/read');
@@ -1332,11 +1823,22 @@
       }
     } else if (act === 'submit-reply') {
       await handleSubmitReply();
+    } else if (act === 'reset-profile-form') {
+      state.profileDraft = createEmptyProfileDraft();
+      renderBody(true);
     } else if (act === 'save-profile') {
-      const id = ($('rpa-prof-id') && $('rpa-prof-id').value.trim()) || '';
-      const displayName = ($('rpa-prof-name') && $('rpa-prof-name').value.trim()) || id;
-      const inputMode = ($('rpa-prof-mode') && $('rpa-prof-mode').value) || 'plain_text';
-      const maxFiles = parseInt(($('rpa-prof-maxfiles') && $('rpa-prof-maxfiles').value) || '5', 10) || 5;
+      snapshotProfileDomToDraft();
+      const pd = state.profileDraft || createEmptyProfileDraft();
+      const id = String(pd.id || '').trim();
+      const displayName = String(pd.displayName || '').trim() || id;
+      const inputMode = pd.inputMode || 'plain_text';
+      const maxFiles = Math.max(1, Math.min(100, parseInt(String(pd.maxFiles || '5'), 10) || 5));
+      const maxFileSizeMb = Math.max(1, Math.min(500, parseInt(String(pd.maxFileSizeMb || '20'), 10) || 20));
+      const textBatchMaxChars = Math.max(4000, Math.min(1000000, parseInt(String(pd.textBatchMaxChars || '60000'), 10) || 60000));
+      const defaultContextMode = pd.defaultContextMode || 'delta';
+      const contextWindowEstimate = Math.max(8000, Math.min(10000000, parseInt(String(pd.contextWindowEstimate || '128000'), 10) || 128000));
+      const maxOutputTokens = Math.max(1024, Math.min(1000000, parseInt(String(pd.maxOutputTokens || '16384'), 10) || 16384));
+      const protoFmt = pd.protocolFormat || 'inherit';
       if (!id) return;
       const r = await rpc('POST', '/api/v1/profiles', {
         id,
@@ -1344,17 +1846,44 @@
         input: {
           mode: inputMode,
           max_files: maxFiles,
-          supports_images: inputMode !== 'plain_text',
+          max_file_size_mb: maxFileSizeMb,
+          max_zip_total_mb: pd.maxZipTotalMb != null ? pd.maxZipTotalMb : 50,
+          max_zip_files: pd.maxZipFiles != null ? pd.maxZipFiles : 200,
+          text_batch_max_chars: textBatchMaxChars,
+          reserve_aggregate_slot: pd.reserveAggregateSlot !== false,
+          supports_images: Boolean(pd.supportsImages),
           supports_zip: inputMode === 'zip_store',
+          zip_prompt_placement: pd.zipPromptPlacement || 'textbox_only',
         },
-        context: { default_mode: 'delta' },
+        output: {
+          downloadable_files: pd.downloadableFiles !== false,
+          images: Boolean(pd.outputImages),
+        },
+        context: {
+          default_mode: defaultContextMode,
+          allow_checkpoint: pd.allowCheckpoint !== false,
+          context_window_estimate: contextWindowEstimate,
+          max_output_tokens: maxOutputTokens,
+        },
+        repair: {
+          mode: id === 'rpa-smart' ? 'smart' : (pd.repairMode || 'pure'),
+        },
+        protocol: { format: protoFmt },
+        security: {
+          require_export_confirmation: pd.requireExportConfirmation !== false,
+          auto_read_clipboard: Boolean(pd.autoReadClipboard),
+        },
       });
       if (r.ok && r.data && r.data.ok) {
+        state.profileDraft = createEmptyProfileDraft();
         showToast(t('profileSaved'));
         await refreshState(true);
       } else {
         showToast((r.data && r.data.error) || 'Failed to save profile');
       }
+    }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err));
     }
   });
 
@@ -1366,12 +1895,12 @@
     }
   }
 
-  // Initial render & lightweight 1.5s poll loop (paused when tab hidden)
+  // Initial render & lightweight 1.5s poll loop (paused when tab hidden or previous poll still in flight)
   applyTheme(host);
   renderFab();
   void refreshState(true);
   setInterval(() => {
-    if (document.visibilityState === 'visible') {
+    if (document.visibilityState === 'visible' && !refreshInFlight) {
       void refreshState(false);
     }
   }, 1500);

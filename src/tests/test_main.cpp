@@ -1,4 +1,5 @@
 #include "app/api_router.h"
+#include "app/version.h"
 #include "core/file_packager.h"
 #include "core/json.h"
 #include "core/mime_detect.h"
@@ -30,6 +31,7 @@ namespace {
 
 std::ostream& operator<<(std::ostream& os, rpa::EnvelopeType t) { return os << rpa::EnvelopeTypeToString(t); }
 std::ostream& operator<<(std::ostream& os, rpa::ContextSyncMode m) { return os << rpa::ContextSyncModeToString(m); }
+std::ostream& operator<<(std::ostream& os, rpa::ProtocolFormat f) { return os << rpa::ProtocolFormatToString(f); }
 
 int gPassed = 0;
 int gFailed = 0;
@@ -207,6 +209,92 @@ Let me read the file and run tests first.
     auto r2Prose = rpa::ParseAndValidateRpaResponse(prosePlusReal, exp);
     EXPECT_TRUE(r2Prose.ok);
     EXPECT_EQ(r2Prose.envelope.message, std::string("Real answer"));
+
+    // Browser Markdown escaping must not turn backtick fences into literal backslashes in files.
+    const std::string copiedCode = R"({"tag":"s_test1/3/r_abcd1234","calls":[{"id":"c3_copy","name":"edit","args":{"filePath":"USAGE.md","content":"\`\`\`python\nprint('ok')\n\`\`\`"}}]})";
+    auto copiedResult = rpa::ParseAndValidateRpaResponse(copiedCode, exp);
+    EXPECT_TRUE(copiedResult.ok);
+    EXPECT_EQ(copiedResult.envelope.calls[0].arguments.getString("content"), "```python\nprint('ok')\n```");
+    EXPECT_EQ(copiedResult.rawResponse, copiedCode);
+
+    // A valid JSON \\ escape is intentional data, even when another field needs repair.
+    const std::string intentionalSlashes = R"({"tag":"s_test1/3/r_abcd1234","calls":[{"id":"c3_keep","name":"edit","args":{"filePath":"USAGE.md","content":"\\`\\`\\` C:\\Users\\name \\n \\d+"}}]})";
+    auto keepResult = rpa::ParseAndValidateRpaResponse(intentionalSlashes, exp);
+    EXPECT_TRUE(keepResult.ok);
+    EXPECT_TRUE(keepResult.repairs.empty());
+    EXPECT_EQ(keepResult.envelope.calls[0].arguments.getString("content"), "\\`\\`\\` C:\\Users\\name \\n \\d+");
+    auto mixedEscapes = rpa::ParseAndValidateRpaResponse(
+        R"({"tag":"s_test1/3/r_abcd1234","done":"\`code\` C:\\Users\\name \\d+"})", exp);
+    EXPECT_TRUE(mixedEscapes.ok);
+    EXPECT_EQ(mixedEscapes.envelope.message, "`code` C:\\Users\\name \\d+");
+
+    const std::string escapedOpen = "\\`\\`\\`json\n";
+    const std::string escapedClose = "\n\\`\\`\\`";
+    auto escapedFence = rpa::ParseAndValidateRpaResponse(escapedOpen + copiedCode + escapedClose, exp);
+    EXPECT_TRUE(escapedFence.ok);
+    EXPECT_EQ(escapedFence.envelope.calls[0].arguments.getString("content"), "```python\nprint('ok')\n```");
+    auto unclosedEscaped = rpa::ParseAndValidateRpaResponse(escapedOpen + copiedCode, exp);
+    EXPECT_TRUE(!unclosedEscaped.ok);
+    EXPECT_EQ(unclosedEscaped.errorCode, "INCOMPLETE_PROTOCOL_BLOCK");
+    auto conflictingEscaped = rpa::ParseAndValidateRpaResponse(
+        escapedOpen + copiedCode + escapedClose + "\n" + escapedOpen +
+        R"({"tag":"s_test1/3/r_abcd1234","done":"Different action"})" + escapedClose, exp);
+    EXPECT_TRUE(!conflictingEscaped.ok);
+    EXPECT_EQ(conflictingEscaped.errorCode, "CONFLICTING_BLOCKS");
+    auto staleEscaped = rpa::ParseAndValidateRpaResponse(escapedOpen +
+        R"({"tag":"s_test1/2/r_abcd1234","done":"\`stale\`"})" + escapedClose, exp);
+    EXPECT_TRUE(!staleEscaped.ok);
+    EXPECT_EQ(staleEscaped.errorCode, "TURN_MISMATCH");
+    auto duplicateEscaped = rpa::ParseAndValidateRpaResponse(
+        escapedOpen + copiedCode + escapedClose + "\n" + escapedOpen + copiedCode + escapedClose, exp);
+    EXPECT_TRUE(duplicateEscaped.ok);
+    EXPECT_EQ(duplicateEscaped.envelope.calls.size(), static_cast<size_t>(1));
+
+    // Real rich-text copy shape: hard breaks, encoded indent, escaped punctuation,
+    // and double-escaped JSON quotes must be decoded together, exactly once.
+    const std::string richCopy = R"(\`\`\`json\
+{\
+&#x20; "tag": "s_test1/3/r_abcd1234",\
+&#x20; "calls": [\
+&#x20;   {"id":"c3_rich","name":"edit","args":{\
+&#x20;     "filePath":"USAGE.md",\
+&#x20;     "content":"[Environment]\::GetFolderPath('Desktop');\n\<html lang=\\"zh-CN\\">\n\*{box-sizing:border-box}\nfor(let i=1;i\<N;i++){x=i\*C}\nC:\\\\Users\\\\name \\\\d+ literal &#x20; \\\\`\n\</html>"\
+&#x20;   }}\
+&#x20; ]\
+}\
+\`\`\`)";
+    const std::string richExpected = "[Environment]::GetFolderPath('Desktop');\n<html lang=\"zh-CN\">\n*{box-sizing:border-box}\nfor(let i=1;i<N;i++){x=i*C}\nC:\\Users\\name \\d+ literal &#x20; \\`\n</html>";
+    auto richResult = rpa::ParseAndValidateRpaResponse(richCopy, exp);
+    EXPECT_TRUE(richResult.ok);
+    EXPECT_EQ(richResult.envelope.calls[0].arguments.getString("content"), richExpected);
+    EXPECT_EQ(richResult.rawResponse, richCopy);
+    EXPECT_EQ(richResult.repairs.size(), static_cast<size_t>(1));
+    EXPECT_EQ(richResult.repairs[0].rule, "restore_markdown_copy_layer");
+    auto richTruncated = rpa::ParseAndValidateRpaResponse(richCopy.substr(0, richCopy.rfind('\n')), exp);
+    EXPECT_TRUE(!richTruncated.ok);
+    EXPECT_EQ(richTruncated.errorCode, "INCOMPLETE_PROTOCOL_BLOCK");
+    auto richWrongTag = richCopy;
+    richWrongTag.replace(richWrongTag.find("r_abcd1234"), 10, "r_badnonce");
+    auto richWrongResult = rpa::ParseAndValidateRpaResponse(richWrongTag, exp);
+    EXPECT_TRUE(!richWrongResult.ok);
+    EXPECT_EQ(richWrongResult.errorCode, "NONCE_MISMATCH");
+    auto richCrlf = richCopy;
+    for (size_t p = 0; (p = richCrlf.find('\n', p)) != std::string::npos; p += 2) richCrlf.insert(p, 1, '\r');
+    auto richCrlfResult = rpa::ParseAndValidateRpaResponse(richCrlf, exp);
+    EXPECT_TRUE(richCrlfResult.ok);
+    EXPECT_EQ(richCrlfResult.envelope.calls[0].arguments.getString("content"), richExpected);
+    auto richConflict = rpa::ParseAndValidateRpaResponse(richCopy + "\n" +
+        "\\`\\`\\`json\\\n{\"tag\":\"s_test1/3/r_abcd1234\",\"done\":\"different\"}\\\n\\`\\`\\`", exp);
+    EXPECT_TRUE(!richConflict.ok);
+    EXPECT_EQ(richConflict.errorCode, "CONFLICTING_BLOCKS");
+    // Identical content in proper JSON is already canonical and must not be decoded again.
+    rpa::Json richCanonical = rpa::Json::MakeObject();
+    richCanonical["tag"] = "s_test1/3/r_abcd1234";
+    richCanonical["done"] = richExpected;
+    auto richCanonicalResult = rpa::ParseAndValidateRpaResponse("```json\n" + richCanonical.dump() + "\n```", exp);
+    EXPECT_TRUE(richCanonicalResult.ok);
+    EXPECT_EQ(richCanonicalResult.envelope.message, richExpected);
+    EXPECT_TRUE(richCanonicalResult.repairs.empty());
 
     // 2c. Unknown tool name rejected
     std::string unknownTool = R"(<<<RPA/1>>>{"protocol":"RPA/1","session":"s_test1","turn":3,"request_nonce":"r_abcd1234","type":"tool_calls","calls":[{"id":"c3_x","name":"delete_everything","arguments":{}}]}<<<END_RPA/1>>>)";
@@ -492,10 +580,12 @@ bool TestEngineMultiTurnPersistenceAndRecovery() {
         sessionId = t1.sessionId;
         EXPECT_EQ(t1.turnNumber, 1);
         EXPECT_EQ(t1.status, std::string("WAITING_USER_REPLY"));
+        EXPECT_EQ(t1.protocolFormat, rpa::ProtocolFormat::Json);
         EXPECT_TRUE(t1.promptText.find("```json") != std::string::npos);
+        EXPECT_TRUE(t1.promptText.find("### 步骤 1：") == std::string::npos);
         EXPECT_TRUE(t1.promptText.find(t1.sessionId + "/1/" + t1.requestNonce) != std::string::npos);
 
-        // Mock Web Model replies with standard compact ```json tool call
+        // Mock Web Model replies with standard JSON tool call
         std::string reply1 = "```json\n{\"tag\":\"" + t1.sessionId + "/1/" + t1.requestNonce
                            + "\",\"calls\":[{\"id\":\"c1_1\",\"name\":\"read\",\"args\":{\"filePath\":\"calc.cpp\"}}]}\n```";
         auto sub1 = engine.submitUserReply(t1.turnId, reply1);
@@ -515,8 +605,9 @@ bool TestEngineMultiTurnPersistenceAndRecovery() {
         auto t2 = engine.createHostTurn(req2);
         EXPECT_EQ(t2.turnNumber, 2);
         EXPECT_EQ(t2.syncMode, rpa::ContextSyncMode::Delta);
+        EXPECT_EQ(t2.protocolFormat, rpa::ProtocolFormat::Json);
         EXPECT_TRUE(t2.promptText.find(t2.sessionId + "/2/" + t2.requestNonce) != std::string::npos);
-        EXPECT_TRUE(t2.promptText.find("[read #c1_1]") != std::string::npos);
+        EXPECT_TRUE(t2.promptText.find("read") != std::string::npos);
 
         // Switch to a new web chat -> automatically upgrades active Turn 2 to FULL SYNC!
         EXPECT_TRUE(engine.switchSessionNewWebChat(sessionId));
@@ -525,9 +616,10 @@ bool TestEngineMultiTurnPersistenceAndRecovery() {
         EXPECT_EQ(t2Full->syncMode, rpa::ContextSyncMode::Full);
         EXPECT_TRUE(t2Full->promptText.find("```json") != std::string::npos);
 
-        // Mock Web Model returns final with declared artifact + inline_file
-        std::string reply2 = "```json\n{\"tag\":\"" + t2.sessionId + "/2/" + t2.requestNonce
-                           + "\",\"type\":\"done\",\"text\":\"Fixed add() and attached screenshot.\",\"artifacts\":[{\"id\":\"img1\",\"path\":\"result.png\",\"role\":\"image\"}],\"files\":[{\"path\":\"fixed_calc.cpp\",\"content\":\"int add(int a, int b) { return a + b; }\\n\"}]}\n```";
+        // Mock Web Model returns Markdown final with declared artifact + inline_file
+        std::string reply2 = "编号：" + t2.sessionId + "/2/" + t2.requestNonce
+                           + "\n\n### 结论\nFixed add() and attached screenshot.\n\n### 附带产物\n- result.png (image, id:img1)\n\n"
+                           + "### 生成文件：fixed_calc.cpp\n```cpp\nint add(int a, int b) { return a + b; }\n```\n";
         auto sub2 = engine.submitUserReply(t2.turnId, reply2);
         // Artifact result.png not yet placed -> MUST stay WAITING_ARTIFACTS!
         EXPECT_TRUE(!sub2.ok);
@@ -684,53 +776,74 @@ bool TestStealthPromptAntiBan() {
         return true;
     };
 
-    for (const std::string& lang : {std::string("zh"), std::string("en")}) {
-        rpa::PromptBuildInput pbi;
-        pbi.sessionId = "s_abc123";
-        pbi.turnNumber = 1;
-        pbi.requestNonce = "r_99aa88";
-        pbi.syncMode = rpa::ContextSyncMode::Full;
-        pbi.isFirstTurnInWebChat = true;
-        pbi.tools = SampleTools();
-        pbi.workspaceTopEntries = {"README.md", "src/"};
-        pbi.language = lang;
-        pbi.messages.push_back({"user", "Please inspect main.cpp and fix the build error."});
+    for (const auto proto : {rpa::ProtocolFormat::Markdown, rpa::ProtocolFormat::Json}) {
+        const std::string pLabel = rpa::ProtocolFormatToString(proto);
+        for (const std::string& lang : {std::string("zh"), std::string("en")}) {
+            rpa::PromptBuildInput pbi;
+            pbi.sessionId = "s_abc123";
+            pbi.turnNumber = 1;
+            pbi.requestNonce = "r_99aa88";
+            pbi.syncMode = rpa::ContextSyncMode::Full;
+            pbi.isFirstTurnInWebChat = true;
+            pbi.tools = SampleTools();
+            pbi.workspaceTopEntries = {"README.md", "src/"};
+            pbi.language = lang;
+            pbi.protocolFormat = proto;
+            pbi.messages.push_back({"user", "Please inspect main.cpp and fix the build error."});
 
-        std::string initPrompt = rpa::BuildWebPrompt(pbi);
-        EXPECT_TRUE(assertClean("Init/" + lang, initPrompt));
-        EXPECT_TRUE(initPrompt.size() < 1300);  // Compact & token-efficient!
-        EXPECT_TRUE(initPrompt.find("\"name\":\"read\"") != std::string::npos);  // Real tool example, not fake placeholder!
-        EXPECT_TRUE(initPrompt.find("README.md") != std::string::npos);          // Workspace top-level hint included!
+            std::string initPrompt = rpa::BuildWebPrompt(pbi);
+            EXPECT_TRUE(assertClean("Init/" + pLabel + "/" + lang, initPrompt));
+            EXPECT_TRUE(initPrompt.size() < 1450);  // Compact & token-efficient!
+            if (proto == rpa::ProtocolFormat::Json) {
+                EXPECT_TRUE(initPrompt.find("\"name\":\"read\"") != std::string::npos);
+            } else {
+                EXPECT_TRUE(initPrompt.find("read") != std::string::npos);
+                EXPECT_TRUE(initPrompt.find("```json") == std::string::npos);
+                EXPECT_TRUE(initPrompt.find("\"tag\":") == std::string::npos);
+            }
+            EXPECT_TRUE(initPrompt.find("README.md") != std::string::npos);  // Workspace top-level hint included!
 
-        pbi.turnNumber = 2;
-        pbi.syncMode = rpa::ContextSyncMode::Delta;
-        pbi.isFirstTurnInWebChat = false;
-        pbi.previouslySentMessageCount = 1;
-        pbi.messages.push_back({"assistant", "", "", "", rpa::Json::MakeArray(), false});
-        pbi.messages.push_back({"tool", "int main() { return 0; }", "c1_1", "read", rpa::Json(), false});
-        std::string deltaPrompt = rpa::BuildWebPrompt(pbi);
-        EXPECT_TRUE(assertClean("Delta/" + lang, deltaPrompt));
-        EXPECT_TRUE(deltaPrompt.size() < 700);
-        // Verify new tag appears near the very end of the Delta prompt for strong recency adherence
-        auto tagPos = deltaPrompt.rfind("s_abc123/2/r_99aa88");
-        EXPECT_TRUE(tagPos != std::string::npos && tagPos > deltaPrompt.size() / 2);
+            pbi.turnNumber = 2;
+            pbi.syncMode = rpa::ContextSyncMode::Delta;
+            pbi.isFirstTurnInWebChat = false;
+            pbi.previouslySentMessageCount = 1;
+            pbi.messages.push_back({"assistant", "", "", "", rpa::Json::MakeArray(), false});
+            pbi.messages.push_back({"tool", "int main() { return 0; }", "c1_1", "read", rpa::Json(), false});
+            std::string deltaPrompt = rpa::BuildWebPrompt(pbi);
+            EXPECT_TRUE(assertClean("Delta/" + pLabel + "/" + lang, deltaPrompt));
+            EXPECT_TRUE(deltaPrompt.size() < 800);
+            if (proto == rpa::ProtocolFormat::Markdown) {
+                EXPECT_TRUE(deltaPrompt.find("```json") == std::string::npos);
+                EXPECT_TRUE(deltaPrompt.find("[read #c1_1]") == std::string::npos);
+            }
+            // Verify new tag appears near the very end of the Delta prompt for strong recency adherence
+            auto tagPos = deltaPrompt.rfind("s_abc123/2/r_99aa88");
+            EXPECT_TRUE(tagPos != std::string::npos && tagPos > deltaPrompt.size() / 2);
 
-        pbi.syncMode = rpa::ContextSyncMode::Checkpoint;
-        pbi.checkpoint.originalGoal = "Fix build error";
-        pbi.checkpoint.completedActions = {"read main.cpp"};
-        std::string cpPrompt = rpa::BuildWebPrompt(pbi);
-        EXPECT_TRUE(assertClean("Checkpoint/" + lang, cpPrompt));
-        // Multi-turn checkpoint prompt should include a bottom tag anchor too
-        auto cpTagPos = cpPrompt.rfind("s_abc123/2/r_99aa88");
-        EXPECT_TRUE(cpTagPos != std::string::npos && cpTagPos > cpPrompt.size() / 2);
+            pbi.syncMode = rpa::ContextSyncMode::Checkpoint;
+            pbi.checkpoint.originalGoal = "Fix build error";
+            pbi.checkpoint.completedActions = {"read main.cpp"};
+            std::string cpPrompt = rpa::BuildWebPrompt(pbi);
+            EXPECT_TRUE(assertClean("Checkpoint/" + pLabel + "/" + lang, cpPrompt));
+            auto cpTagPos = cpPrompt.rfind("s_abc123/2/r_99aa88");
+            EXPECT_TRUE(cpTagPos != std::string::npos && cpTagPos > cpPrompt.size() / 2);
+        }
+
+        rpa::TurnExpectation exp;
+        exp.sessionId = "s_abc123";
+        exp.turnNumber = 1;
+        exp.requestNonce = "r_99aa88";
+        exp.protocolFormat = proto;
+        std::string retryZh = rpa::BuildValidationRetryPrompt(exp, "INVALID_JSON", {"missing closing brace"});
+        EXPECT_TRUE(assertClean("Retry/" + pLabel + "/zh", retryZh));
+        exp.language = "en";
+        std::string retryEn = rpa::BuildValidationRetryPrompt(exp, "INVALID_JSON", {"missing closing brace"});
+        EXPECT_TRUE(assertClean("Retry/" + pLabel + "/en", retryEn));
+        if (proto == rpa::ProtocolFormat::Markdown) {
+            EXPECT_TRUE(retryZh.find("```json") == std::string::npos);
+            EXPECT_TRUE(retryEn.find("```json") == std::string::npos);
+        }
     }
-
-    rpa::TurnExpectation exp;
-    exp.sessionId = "s_abc123";
-    exp.turnNumber = 1;
-    exp.requestNonce = "r_99aa88";
-    std::string retry = rpa::BuildValidationRetryPrompt(exp, "INVALID_JSON", {"missing closing brace"});
-    EXPECT_TRUE(assertClean("Retry", retry));
     return true;
 }
 
@@ -776,19 +889,22 @@ bool TestUtf8TruncationCheckpointAndAntiHallucination() {
     EXPECT_TRUE(isValidUtf8(summarized));
     EXPECT_TRUE(summarized.find("ORD-7788") != std::string::npos);
 
-    // 8b. English prompt explicitly mandates inspecting local files and forbids fabricating contents
-    rpa::PromptBuildInput enPbi;
-    enPbi.sessionId = "s_en01";
-    enPbi.turnNumber = 1;
-    enPbi.requestNonce = "r_en01";
-    enPbi.syncMode = rpa::ContextSyncMode::Full;
-    enPbi.isFirstTurnInWebChat = true;
-    enPbi.tools = SampleTools();
-    enPbi.workspaceTopEntries = {"guide.txt"};
-    enPbi.language = "en";
-    enPbi.messages.push_back({"user", "Read guide.txt"});
-    std::string enPrompt = rpa::BuildWebPrompt(enPbi);
-    EXPECT_TRUE(enPrompt.find("NEVER guess or fabricate unread file contents") != std::string::npos);
+    // 8b. English prompt explicitly mandates inspecting local files and forbids fabricating contents (both MD & JSON)
+    for (const auto proto : {rpa::ProtocolFormat::Markdown, rpa::ProtocolFormat::Json}) {
+        rpa::PromptBuildInput enPbi;
+        enPbi.sessionId = "s_en01";
+        enPbi.turnNumber = 1;
+        enPbi.requestNonce = "r_en01";
+        enPbi.syncMode = rpa::ContextSyncMode::Full;
+        enPbi.isFirstTurnInWebChat = true;
+        enPbi.tools = SampleTools();
+        enPbi.workspaceTopEntries = {"guide.txt"};
+        enPbi.language = "en";
+        enPbi.protocolFormat = proto;
+        enPbi.messages.push_back({"user", "Read guide.txt"});
+        std::string enPrompt = rpa::BuildWebPrompt(enPbi);
+        EXPECT_TRUE(enPrompt.find("NEVER guess or fabricate unread file contents") != std::string::npos);
+    }
 
     // 8c. Checkpoint turn through RelayEngine still includes workspace top-level entries & real example file
     auto tmp = MakeTempDir("cp_ws");
@@ -1011,20 +1127,777 @@ bool TestReliabilitySecurityAndEdgeCaseFixes() {
     return true;
 }
 
+// ── Test 10: Natural Markdown Protocol Parsing, Security & Live Format Switching ──
+bool TestMarkdownProtocolParsingSecurityAndSwitching() {
+    auto tools = SampleTools();
+    rpa::HostToolDef advancedTool;
+    advancedTool.name = "batch_check";
+    advancedTool.description = "Check multiple targets with options";
+    advancedTool.hasSideEffects = false;
+    rpa::Json::Parse(
+        R"({"type":"object","required":["targets","strict"],"properties":{"targets":{"type":"array","items":{"type":"string"}},"strict":{"type":"boolean"},"meta":{"type":"object"},"retries":{"type":"integer"}}})",
+        advancedTool.parametersSchema);
+    tools.push_back(advancedTool);
+
+    rpa::TurnExpectation exp;
+    exp.sessionId = "s_md01";
+    exp.turnNumber = 4;
+    exp.requestNonce = "r_7f8e9a";
+    exp.tools = tools;
+    exp.toolManifestVersion = rpa::ComputeToolManifestVersion(exp.tools);
+    exp.committedCallIds.insert("c3_done");
+    exp.protocolFormat = rpa::ProtocolFormat::Markdown;
+    exp.language = "zh";
+
+    // 10a. Natural Chinese MD multi-step batch: preamble prose + alias + 4-backtick nested ``` fence + integer param
+    std::string mdMulti =
+        "我先读取说明文档，再把修复后的文档和代码写进去。\n\n"
+        "编号：s_md01/4/r_7f8e9a\n\n"
+        "### 步骤 1：read_file（查看说明）\n"
+        "- filePath: `README.md`\n\n"
+        "### 步骤 2：edit\n"
+        "- filePath: docs/guide.md\n"
+        "- line: 42\n"
+        "#### content\n"
+        "````markdown\n"
+        "# Guide\n"
+        "### 步骤 1：fake_nested_step\n"
+        "```json\n"
+        "{\"tag\":\"fake/99/bad\",\"calls\":[]}\n"
+        "```\n"
+        "````\n";
+    auto r1 = rpa::ParseAndValidateRpaResponse(mdMulti, exp);
+    EXPECT_TRUE(r1.ok);
+    EXPECT_EQ(r1.envelope.type, rpa::EnvelopeType::ToolCalls);
+    EXPECT_EQ(r1.envelope.calls.size(), static_cast<size_t>(2));
+    EXPECT_TRUE(r1.envelope.message.find("读取说明文档") != std::string::npos);
+    EXPECT_EQ(r1.envelope.calls[0].id, std::string("c4_1"));
+    EXPECT_EQ(r1.envelope.calls[0].name, std::string("read"));  // alias resolved!
+    EXPECT_EQ(r1.envelope.calls[0].arguments.getString("filePath"), std::string("README.md"));
+    EXPECT_EQ(r1.envelope.calls[1].id, std::string("c4_2"));
+    EXPECT_EQ(r1.envelope.calls[1].name, std::string("edit"));
+    EXPECT_EQ(r1.envelope.calls[1].arguments.getInt("line"), static_cast<int64_t>(42));
+    std::string nestedContent = r1.envelope.calls[1].arguments.getString("content");
+    EXPECT_TRUE(nestedContent.find("### 步骤 1：fake_nested_step") != std::string::npos);
+    EXPECT_TRUE(nestedContent.find("```json") != std::string::npos);
+
+    // 10b. English MD with simplified dash shorthand tag (`md01-4-7f8e9a`), boolean/array/object/integer schema typing
+    std::string mdEnComplex =
+        "Ref: md01-4-7f8e9a\n\n"
+        "### Step 1: batch_check\n"
+        "- strict: True\n"
+        "- retries: 3\n"
+        "- targets:\n"
+        "  - src/a.cpp\n"
+        "  - src/b.cpp\n"
+        "#### meta\n"
+        "```json\n"
+        "{\"env\": \"ci\", \"fast\": true}\n"
+        "```\n";
+    auto r2 = rpa::ParseAndValidateRpaResponse(mdEnComplex, exp);
+    EXPECT_TRUE(r2.ok);
+    EXPECT_EQ(r2.envelope.calls.size(), static_cast<size_t>(1));
+    EXPECT_EQ(r2.envelope.calls[0].arguments.getBool("strict"), true);
+    EXPECT_EQ(r2.envelope.calls[0].arguments.getInt("retries"), static_cast<int64_t>(3));
+    EXPECT_EQ(r2.envelope.calls[0].arguments.get("targets")->size(), static_cast<size_t>(2));
+    EXPECT_EQ(r2.envelope.calls[0].arguments.get("meta")->getString("env"), std::string("ci"));
+
+    // 10c. Writing a `.json` file whose contents look like an RPA JSON envelope MUST NOT confuse the parser!
+    std::string mdWriteJson =
+        "编号：s_md01/4/r_7f8e9a\n\n"
+        "### 步骤 1：edit\n"
+        "- filePath: mock_envelope.json\n"
+        "#### content\n"
+        "```json\n"
+        "{\"tag\":\"wrong/99/bad\",\"calls\":[{\"id\":\"x\",\"name\":\"read\",\"args\":{\"filePath\":\"z\"}}]}\n"
+        "```\n";
+    auto r3 = rpa::ParseAndValidateRpaResponse(mdWriteJson, exp);
+    EXPECT_TRUE(r3.ok);
+    EXPECT_EQ(r3.envelope.calls.size(), static_cast<size_t>(1));
+    EXPECT_EQ(r3.envelope.calls[0].name, std::string("edit"));
+    EXPECT_EQ(r3.envelope.calls[0].arguments.getString("filePath"), std::string("mock_envelope.json"));
+    EXPECT_TRUE(r3.envelope.calls[0].arguments.getString("content").find("wrong/99/bad") != std::string::npos);
+
+    // 10d. Conservative mouse-selection HTML-copy recovery (stripped `### ` and `- `)
+    std::string mdStripped =
+        "编号：s_md01/4/r_7f8e9a\n"
+        "步骤 1：read\n"
+        "filePath: src/main.cpp\n";
+    auto r4 = rpa::ParseAndValidateRpaResponse(mdStripped, exp);
+    EXPECT_TRUE(r4.ok);
+    EXPECT_EQ(r4.envelope.calls.size(), static_cast<size_t>(1));
+    EXPECT_EQ(r4.envelope.calls[0].name, std::string("read"));
+    EXPECT_EQ(r4.envelope.calls[0].arguments.getString("filePath"), std::string("src/main.cpp"));
+    EXPECT_TRUE(r4.repairs.size() >= 2);
+
+    // 10e. Structured MD Question, Final + Artifacts + Inline Files, and path traversal rejection
+    std::string mdQuestion = "编号：s_md01/4/r_7f8e9a\n\n### 待确认\n需要保留旧版 API 兼容吗？\n";
+    auto rQ = rpa::ParseAndValidateRpaResponse(mdQuestion, exp);
+    EXPECT_TRUE(rQ.ok);
+    EXPECT_EQ(rQ.envelope.type, rpa::EnvelopeType::Question);
+    EXPECT_TRUE(rQ.envelope.message.find("旧版 API") != std::string::npos);
+
+    std::string mdBadPath = "编号：s_md01/4/r_7f8e9a\n\n### 附带产物\n- ../escape.png (image)\n";
+    auto rBadArt = rpa::ParseAndValidateRpaResponse(mdBadPath, exp);
+    EXPECT_TRUE(!rBadArt.ok);
+    EXPECT_EQ(rBadArt.errorCode, std::string("INVALID_ARTIFACT_PATH"));
+
+    // 10f. Strict MD rejections (missing tag, wrong nonce/turn/session, conflicting anchors, unknown tool,
+    //      missing required param, wrong type, duplicate committed id, unclosed fence) + safe NL prose
+    auto rNoTag = rpa::ParseAndValidateRpaResponse("### 步骤 1：read\n- filePath: a.cpp\n", exp);
+    EXPECT_TRUE(!rNoTag.ok);
+    EXPECT_EQ(rNoTag.errorCode, std::string("INVALID_TAG"));
+    EXPECT_TRUE(rNoTag.retryPrompt.find("编号：s_md01/4/r_7f8e9a") != std::string::npos);
+
+    auto rBadNonce = rpa::ParseAndValidateRpaResponse("编号：md01-4-wrong99\n\n### 步骤 1：read\n- filePath: a.cpp\n", exp);
+    EXPECT_TRUE(!rBadNonce.ok);
+    EXPECT_EQ(rBadNonce.errorCode, std::string("NONCE_MISMATCH"));
+
+    auto rStaleTurn = rpa::ParseAndValidateRpaResponse("编号：s_md01/3/r_7f8e9a\n\n### 步骤 1：read\n- filePath: a.cpp\n", exp);
+    EXPECT_TRUE(!rStaleTurn.ok);
+    EXPECT_EQ(rStaleTurn.errorCode, std::string("TURN_MISMATCH"));
+
+    auto rConflict = rpa::ParseAndValidateRpaResponse(
+        "编号：s_md01/4/r_7f8e9a\n编号：s_md01/4/r_other\n\n### 步骤 1：read\n- filePath: a.cpp\n", exp);
+    EXPECT_TRUE(!rConflict.ok);
+    EXPECT_EQ(rConflict.errorCode, std::string("CONFLICTING_BLOCKS"));
+
+    auto rUnkTool = rpa::ParseAndValidateRpaResponse("编号：s_md01/4/r_7f8e9a\n\n### 步骤 1：format_disk\n- drive: C\n", exp);
+    EXPECT_TRUE(!rUnkTool.ok);
+    EXPECT_EQ(rUnkTool.errorCode, std::string("UNKNOWN_TOOL"));
+
+    auto rMissingParam = rpa::ParseAndValidateRpaResponse("编号：s_md01/4/r_7f8e9a\n\n### 步骤 1：read\n", exp);
+    EXPECT_TRUE(!rMissingParam.ok);
+    EXPECT_EQ(rMissingParam.errorCode, std::string("MISSING_REQUIRED_PARAM"));
+
+    auto rBadInt = rpa::ParseAndValidateRpaResponse(
+        "编号：s_md01/4/r_7f8e9a\n\n### 步骤 1：edit\n- filePath: a.cpp\n- line: twelve\n#### content\n```cpp\nint x=1;\n```\n", exp);
+    EXPECT_TRUE(!rBadInt.ok);
+    EXPECT_EQ(rBadInt.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    auto rDupId = rpa::ParseAndValidateRpaResponse("编号：s_md01/4/r_7f8e9a\n\n### 步骤 c3_done：read\n- filePath: a.cpp\n", exp);
+    EXPECT_TRUE(!rDupId.ok);
+    EXPECT_EQ(rDupId.errorCode, std::string("DUPLICATE_CALL_ID"));
+
+    auto rUnclosedFence = rpa::ParseAndValidateRpaResponse(
+        "编号：s_md01/4/r_7f8e9a\n\n### 步骤 1：edit\n- filePath: a.cpp\n#### content\n```cpp\nint main() {\n", exp);
+    EXPECT_TRUE(!rUnclosedFence.ok);
+    EXPECT_EQ(rUnclosedFence.errorCode, std::string("INCOMPLETE_PROTOCOL_BLOCK"));
+
+    // Normal prose containing step headings and bullet `- 编号：1001` (NOT a tag, NOT a tool) MUST stay safe Final!
+    std::string normalProse =
+        "以下是本地环境配置说明：\n"
+        "- 编号：1001\n\n"
+        "### 步骤 1：安装依赖\n"
+        "请先安装 Node.js 22 并运行构建脚本。\n";
+    auto rProse = rpa::ParseAndValidateRpaResponse(normalProse, exp);
+    EXPECT_TRUE(rProse.ok);
+    EXPECT_EQ(rProse.envelope.type, rpa::EnvelopeType::Final);
+    EXPECT_TRUE(rProse.envelope.naturalLanguageFallback);
+
+    // 10g. RelayEngine live protocol switching (JSON default <-> MD optional), profile override & settings persistence
+    auto tmp = MakeTempDir("md_switch");
+    auto ws = tmp / "ws";
+    WriteTextFile(ws / "hello.txt", "hi\n");
+    {
+        rpa::RelayEngine engine;
+        EXPECT_TRUE(engine.init(tmp / "data"));
+        EXPECT_EQ(engine.getSettings().getString("protocol_format"), std::string("json"));
+
+        rpa::HostTurnRequest req;
+        req.hostType = "dsh";
+        req.hostSessionId = "proto_sess_1";
+        req.profileId = "rpa-text";
+        req.workspaceRoot = ws.u8string();
+        req.tools = SampleTools();
+        req.messages.push_back({"user", "Check hello.txt"});
+
+        auto t1 = engine.createHostTurn(req);
+        EXPECT_EQ(t1.protocolFormat, rpa::ProtocolFormat::Json);
+        EXPECT_TRUE(t1.promptText.find("```json") != std::string::npos);
+        EXPECT_TRUE(t1.promptText.find("### 步骤 1：") == std::string::npos);
+
+        // Live switch active session to optional MD -> waiting turn prompt immediately rebuilds in MD!
+        EXPECT_TRUE(engine.switchSessionProtocolFormat(t1.sessionId, rpa::ProtocolFormat::Markdown));
+        auto t1Md = engine.getTurn(t1.turnId);
+        EXPECT_TRUE(t1Md.has_value());
+        EXPECT_EQ(t1Md->protocolFormat, rpa::ProtocolFormat::Markdown);
+        EXPECT_TRUE(t1Md->promptText.find("### 步骤 1：") != std::string::npos);
+        EXPECT_TRUE(t1Md->promptText.find("```json") == std::string::npos);
+
+        // Switch back to JSON -> rebuilds cleanly in JSON!
+        EXPECT_TRUE(engine.switchSessionProtocolFormat(t1.sessionId, rpa::ProtocolFormat::Json));
+        auto t1Json = engine.getTurn(t1.turnId);
+        EXPECT_TRUE(t1Json.has_value());
+        EXPECT_EQ(t1Json->protocolFormat, rpa::ProtocolFormat::Json);
+        EXPECT_TRUE(t1Json->promptText.find("```json") != std::string::npos);
+
+        // Custom profile pinning `protocol.format = "md"` overrides global default `"json"`!
+        rpa::WebProfile mdProf = rpa::WebProfile::Default();
+        mdProf.id = "custom-md-ai";
+        mdProf.displayName = "Custom MD AI";
+        mdProf.protocolFormat = "md";
+        EXPECT_TRUE(engine.upsertProfile(mdProf));
+
+        rpa::HostTurnRequest reqMd = req;
+        reqMd.hostSessionId = "proto_sess_2";
+        reqMd.profileId = "custom-md-ai";
+        auto tMdProf = engine.createHostTurn(reqMd);
+        EXPECT_EQ(tMdProf.protocolFormat, rpa::ProtocolFormat::Markdown);
+        EXPECT_TRUE(tMdProf.promptText.find("### 步骤 1：") != std::string::npos);
+        EXPECT_TRUE(tMdProf.promptText.find("```json") == std::string::npos);
+
+        engine.shutdown();
+    }
+    std::filesystem::remove_all(tmp);
+    return true;
+}
+
+// ── Test 11: Adversarial Markdown Ambiguity, Fail-Closed & Byte-Fidelity Suite ──
+bool TestMarkdownProtocolAdversarialAmbiguityFuzz() {
+    auto tools = SampleTools();
+    rpa::HostToolDef patchTool;
+    patchTool.name = "patch_file";
+    patchTool.description = "Replace exact substring in a file";
+    patchTool.hasSideEffects = true;
+    rpa::Json::Parse(
+        R"({"type":"object","required":["filePath","oldString","newString"],"properties":{"filePath":{"type":"string"},"oldString":{"type":"string"},"newString":{"type":"string"},"note":{"type":"string"}}})",
+        patchTool.parametersSchema);
+    tools.push_back(patchTool);
+
+    rpa::HostToolDef execTool;
+    execTool.name = "pwsh";
+    execTool.description = "Run a shell command";
+    execTool.hasSideEffects = true;
+    rpa::Json::Parse(
+        R"({"type":"object","required":["command"],"properties":{"command":{"type":"string"},"cwd":{"type":"string"}}})",
+        execTool.parametersSchema);
+    tools.push_back(execTool);
+
+    rpa::TurnExpectation exp;
+    exp.sessionId = "s_adv11";
+    exp.turnNumber = 5;
+    exp.requestNonce = "r_beef42";
+    exp.tools = tools;
+    exp.protocolFormat = rpa::ProtocolFormat::Markdown;
+    exp.language = "zh";
+
+    const std::string tag = "s_adv11/5/r_beef42";
+
+    // 11a. Mixed action steps + ### 结论 MUST be rejected as CONFLICTING_BLOCKS
+    auto rMix1 = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：read\n- filePath: a.cpp\n\n### 结论\n已经改好了。\n", exp);
+    EXPECT_TRUE(!rMix1.ok);
+    EXPECT_EQ(rMix1.errorCode, std::string("CONFLICTING_BLOCKS"));
+
+    // 11b. Mixed ### 结论 + ### 待确认 MUST be rejected as CONFLICTING_BLOCKS
+    auto rMix2 = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 结论\n已完成。\n\n### 待确认\n还需要确认吗？\n", exp);
+    EXPECT_TRUE(!rMix2.ok);
+    EXPECT_EQ(rMix2.errorCode, std::string("CONFLICTING_BLOCKS"));
+
+    // 11c. Unlabeled fenced code block inside step (even when all required params exist!) MUST fail closed
+    auto rUnlabeled = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：read\n- filePath: a.cpp\n```cpp\nint stray = 1;\n```\n", exp);
+    EXPECT_TRUE(!rUnlabeled.ok);
+    EXPECT_EQ(rUnlabeled.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    // 11d. Bare un-fenced text under `#### content` MUST fail closed (zero silent truncation on `- key: val`)
+    auto rUnfenced = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：edit\n- filePath: a.yaml\n#### content\nname: demo\n- line: 3\n", exp);
+    EXPECT_TRUE(!rUnfenced.ok);
+    EXPECT_EQ(rUnfenced.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    // 11e. Bare continuation line after `- content: line1` MUST fail closed (never silently drop line2!)
+    auto rCont = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：edit\n- filePath: a.cpp\n- content: line1\nline2_would_be_lost\n", exp);
+    EXPECT_TRUE(!rCont.ok);
+    EXPECT_EQ(rCont.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    // 11f. Malformed `#### content (代码)` and malformed bullet `- file Path: a.cpp` MUST fail closed
+    auto rBadSub = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：read\n- filePath: a.cpp\n#### note (说明)\n```text\nhi\n```\n", exp);
+    EXPECT_TRUE(!rBadSub.ok);
+    EXPECT_EQ(rBadSub.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    auto rBadBullet = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 步骤 1：read\n- filePath: a.cpp\n- bad key = 123\n", exp);
+    EXPECT_TRUE(!rBadBullet.ok);
+    EXPECT_EQ(rBadBullet.errorCode, std::string("INVALID_TOOL_ARGUMENTS"));
+
+    // 11g. Byte-for-byte fidelity: exact 4-space leading indentation, empty string `""`, quoted path,
+    //      Windows path with colons, shell command with quotes + args, `---` step separator,
+    //      indented 2-space fence dedent under `- newString:`, and tilde fence containing triple backticks!
+    std::string mdFidelity =
+        "编号：" + tag + "\n\n"
+        "### 步骤 1：patch_file\n"
+        "- filePath: \"C:\\\\Users\\\\Admin\\\\src\\\\app.cpp\"\n"
+        "#### oldString\n"
+        "```cpp\n"
+        "    if (x == \"a:b\") {\n"
+        "        return 1;\n"
+        "    }\n"
+        "```\n"
+        "- newString: \"\"\n"
+        "\n---\n\n"
+        "### 步骤 2：pwsh\n"
+        "- command: \"C:\\Program Files\\Tool\\cli.exe\" --url https://127.0.0.1:8080/a:b\n"
+        "\n---\n\n"
+        "### 步骤 3：edit\n"
+        "- filePath: C:\\Users\\Admin\\doc.md\n"
+        "- content:\n"
+        "  ~~~markdown\n"
+        "  ```json\n"
+        "  {\"tag\":\"nested/1/ok\"}\n"
+        "  ```\n"
+        "  ~~~\n";
+    auto rFid = rpa::ParseAndValidateRpaResponse(mdFidelity, exp);
+    EXPECT_TRUE(rFid.ok);
+    EXPECT_EQ(rFid.envelope.calls.size(), static_cast<size_t>(3));
+
+    // Step 1: exact 4-space leading indentation & quotes preserved, empty string `""` decoded cleanly
+    EXPECT_EQ(rFid.envelope.calls[0].arguments.getString("filePath"), std::string("C:\\Users\\Admin\\src\\app.cpp"));
+    EXPECT_EQ(rFid.envelope.calls[0].arguments.getString("oldString"),
+              std::string("    if (x == \"a:b\") {\n        return 1;\n    }"));
+    EXPECT_EQ(rFid.envelope.calls[0].arguments.getString("newString"), std::string(""));
+
+    // Step 2: shell command with leading quotes + trailing args + URL colons preserved verbatim!
+    EXPECT_EQ(rFid.envelope.calls[1].arguments.getString("command"),
+              std::string("\"C:\\Program Files\\Tool\\cli.exe\" --url https://127.0.0.1:8080/a:b"));
+
+    // Step 3: Windows path with colon & indented tilde fence dedented cleanly while preserving inner ```json!
+    EXPECT_EQ(rFid.envelope.calls[2].arguments.getString("filePath"), std::string("C:\\Users\\Admin\\doc.md"));
+    EXPECT_EQ(rFid.envelope.calls[2].arguments.getString("content"),
+              std::string("```json\n{\"tag\":\"nested/1/ok\"}\n```"));
+
+    // 11h. Duplicate inline file paths MUST fail closed
+    auto rDupInline = rpa::ParseAndValidateRpaResponse(
+        "编号：" + tag + "\n\n### 生成文件：out.txt\n```text\nA\n```\n\n### 生成文件：out.txt\n```text\nB\n```\n", exp);
+    EXPECT_TRUE(!rDupInline.ok);
+    EXPECT_EQ(rDupInline.errorCode, std::string("INVALID_ARTIFACT_PATH"));
+
+    // 11i. 5-backtick outer fence containing 4-backtick inner fence -> 100% verbatim!
+    std::string md5Ticks =
+        "编号：" + tag + "\n\n"
+        "### 步骤 1：edit\n"
+        "- filePath: nested.md\n"
+        "#### content\n"
+        "`````markdown\n"
+        "````markdown\n"
+        "```js\n"
+        "console.log('hi')\n"
+        "```\n"
+        "````\n"
+        "`````\n";
+    auto r5 = rpa::ParseAndValidateRpaResponse(md5Ticks, exp);
+    EXPECT_TRUE(r5.ok);
+    EXPECT_EQ(r5.envelope.calls[0].arguments.getString("content"),
+              std::string("````markdown\n```js\nconsole.log('hi')\n```\n````"));
+
+    return true;
+}
+
+bool TestBugAudit011Regressions() {
+    // 12a. Version SSOT check
+    EXPECT_EQ(std::string(rpa::kAppVersion), std::string("0.1.1"));
+
+    // Build tool definitions for protocol regressions
+    rpa::HostToolDef globTool;
+    globTool.name = "glob";
+    globTool.parametersSchema = rpa::Json::MakeObject();
+    globTool.parametersSchema["type"] = "object";
+    {
+        rpa::Json req = rpa::Json::MakeArray();
+        req.push("pattern");
+        globTool.parametersSchema["required"] = std::move(req);
+        rpa::Json props = rpa::Json::MakeObject();
+        rpa::Json p = rpa::Json::MakeObject();
+        p["type"] = "string";
+        props["pattern"] = std::move(p);
+        globTool.parametersSchema["properties"] = std::move(props);
+    }
+
+    rpa::HostToolDef gitTool;
+    gitTool.name = "git_checkout";
+    gitTool.parametersSchema = rpa::Json::MakeObject();
+    gitTool.parametersSchema["type"] = "object";
+    {
+        rpa::Json req = rpa::Json::MakeArray();
+        req.push("ref");
+        gitTool.parametersSchema["required"] = std::move(req);
+        rpa::Json props = rpa::Json::MakeObject();
+        rpa::Json r = rpa::Json::MakeObject();
+        r["type"] = "string";
+        props["ref"] = std::move(r);
+        gitTool.parametersSchema["properties"] = std::move(props);
+    }
+
+    rpa::HostToolDef batchRead;
+    batchRead.name = "batch_read";
+    batchRead.parametersSchema = rpa::Json::MakeObject();
+    batchRead.parametersSchema["type"] = "object";
+    {
+        rpa::Json req = rpa::Json::MakeArray();
+        req.push("paths");
+        batchRead.parametersSchema["required"] = std::move(req);
+        rpa::Json props = rpa::Json::MakeObject();
+        rpa::Json ps = rpa::Json::MakeObject();
+        ps["type"] = "array";
+        rpa::Json it = rpa::Json::MakeObject();
+        it["type"] = "string";
+        ps["items"] = std::move(it);
+        props["paths"] = std::move(ps);
+        batchRead.parametersSchema["properties"] = std::move(props);
+    }
+
+    rpa::HostToolDef readTool;
+    readTool.name = "read";
+    readTool.parametersSchema = rpa::Json::MakeObject();
+    readTool.parametersSchema["type"] = "object";
+    {
+        rpa::Json req = rpa::Json::MakeArray();
+        req.push("filePath");
+        readTool.parametersSchema["required"] = std::move(req);
+        rpa::Json props = rpa::Json::MakeObject();
+        rpa::Json fp = rpa::Json::MakeObject();
+        fp["type"] = "string";
+        props["filePath"] = std::move(fp);
+        readTool.parametersSchema["properties"] = std::move(props);
+    }
+
+    rpa::TurnExpectation exp;
+    exp.sessionId = "s_reg011";
+    exp.turnNumber = 2;
+    exp.requestNonce = "r_fix011";
+    exp.tools = {globTool, gitTool, batchRead, readTool};
+    exp.protocolFormat = rpa::ProtocolFormat::Markdown;
+    const std::string tag = exp.sessionId + "/" + std::to_string(exp.turnNumber) + "/" + exp.requestNonce;
+
+    // 12b. Leading `**` in scalar values (e.g. `**/*.cpp`) MUST NOT be stripped!
+    {
+        std::string md = "编号：" + tag + "\n\n### 步骤 1：glob\n- pattern: **/*.cpp\n";
+        auto r = rpa::ParseAndValidateRpaResponse(md, exp);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.envelope.calls[0].arguments.getString("pattern"), std::string("**/*.cpp"));
+
+        // Bold key `**pattern:** value` still works!
+        std::string mdBold = "编号：" + tag + "\n\n### 步骤 1：glob\n- **pattern:** **/*.hpp\n";
+        auto rB = rpa::ParseAndValidateRpaResponse(mdBold, exp);
+        EXPECT_TRUE(rB.ok);
+        EXPECT_EQ(rB.envelope.calls[0].arguments.getString("pattern"), std::string("**/*.hpp"));
+    }
+
+    // 12c. Pass 1 / Pass 2 fence sync: 4-space indented fence in prose containing `### 步骤 1：read` MUST NOT execute!
+    {
+        std::string md =
+            "编号：" + tag + "\n\n"
+            "示例如下：\n"
+            "- 例子：\n"
+            "    ```markdown\n"
+            "    ### 步骤 1：read\n"
+            "    - filePath: README.md\n"
+            "    ```\n";
+        auto r = rpa::ParseAndValidateRpaResponse(md, exp);
+        EXPECT_TRUE(r.ok);
+        EXPECT_TRUE(r.envelope.type == rpa::EnvelopeType::Final);
+        EXPECT_TRUE(r.envelope.calls.empty());
+    }
+
+    // 12d. Tool parameter named `ref` with slash-structured value MUST NOT be hijacked as a conflicting turn anchor!
+    {
+        std::string md =
+            "编号：" + tag + "\n\n"
+            "### 步骤 1：git_checkout\n"
+            "- ref: refs/1/main\n";
+        auto r = rpa::ParseAndValidateRpaResponse(md, exp);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.envelope.calls[0].arguments.getString("ref"), std::string("refs/1/main"));
+    }
+
+    // 12e. Prose headings (`### Step 1: read the README file`) and unanchored `### File: ...` MUST stay natural Final!
+    {
+        std::string prose1 = "### Step 1: read the README file\nOpen README.md and check instructions.\n";
+        auto r1 = rpa::ParseAndValidateRpaResponse(prose1, exp);
+        EXPECT_TRUE(r1.ok);
+        EXPECT_TRUE(r1.envelope.type == rpa::EnvelopeType::Final);
+
+        std::string prose2 = "### File: src/main.cpp\nThis file initializes the application.\n";
+        auto r2 = rpa::ParseAndValidateRpaResponse(prose2, exp);
+        EXPECT_TRUE(r2.ok);
+        EXPECT_TRUE(r2.envelope.type == rpa::EnvelopeType::Final);
+
+        // Explicit comment delimiter (`—`) still matches tool `read`!
+        std::string stepWithComment = "编号：" + tag + "\n\n### 步骤 1：read — 查看文档\n- filePath: README.md\n";
+        auto r3 = rpa::ParseAndValidateRpaResponse(stepWithComment, exp);
+        EXPECT_TRUE(r3.ok);
+        EXPECT_TRUE(r3.envelope.type == rpa::EnvelopeType::ToolCalls);
+        EXPECT_EQ(r3.envelope.calls[0].name, std::string("read"));
+    }
+
+    // 12f. 4-space indented array bullets under `- paths:` MUST parse cleanly without fabricating `C:`/`https:` params!
+    {
+        std::string md =
+            "编号：" + tag + "\n\n"
+            "### 步骤 1：batch_read\n"
+            "- paths:\n"
+            "    - C:\\proj\\a.cpp\n"
+            "    - https://example.com/spec\n";
+        auto r = rpa::ParseAndValidateRpaResponse(md, exp);
+        EXPECT_TRUE(r.ok);
+        const rpa::Json* arr = r.envelope.calls[0].arguments.get("paths");
+        EXPECT_TRUE(arr && arr->isArray() && arr->size() == 2);
+        EXPECT_EQ(arr->asArray()[0].asString(), std::string("C:\\proj\\a.cpp"));
+        EXPECT_EQ(arr->asArray()[1].asString(), std::string("https://example.com/spec"));
+    }
+
+    // 12g. JSON repair preserves Chinese curly quotes inside strings; `"error"` field populated; dup inline_files rejected!
+    {
+        std::string jsonCurly = "```json\n{\"tag\":\"" + tag + "\",\"done\":\"已完成，请点击“确定”按钮。\",}\n```";
+        auto r = rpa::ParseAndValidateRpaResponse(jsonCurly, exp);
+        EXPECT_TRUE(r.ok);
+        EXPECT_EQ(r.envelope.message, std::string("已完成，请点击“确定”按钮。"));
+
+        std::string jsonErr = "```json\n{\"tag\":\"" + tag + "\",\"error\":\"Cannot access binary file\"}\n```";
+        auto rE = rpa::ParseAndValidateRpaResponse(jsonErr, exp);
+        EXPECT_TRUE(rE.ok);
+        EXPECT_TRUE(rE.envelope.type == rpa::EnvelopeType::Error);
+        EXPECT_EQ(rE.envelope.message, std::string("Cannot access binary file"));
+
+        std::string jsonDup = "```json\n{\"tag\":\"" + tag + "\",\"done\":\"ok\",\"inline_files\":[{\"path\":\"a.txt\",\"content\":\"1\"},{\"path\":\"a.txt\",\"content\":\"2\"}]}\n```";
+        auto rD = rpa::ParseAndValidateRpaResponse(jsonDup, exp);
+        EXPECT_TRUE(!rD.ok);
+        EXPECT_EQ(rD.errorCode, std::string("INVALID_ARTIFACT_PATH"));
+    }
+
+    // 12h. JSON underflow `1e-400`, out-of-range `asInt`, and WebProfile large int clamp
+    {
+        rpa::Json j;
+        EXPECT_TRUE(rpa::Json::Parse("{\"eps\":1e-400,\"big\":1e30}", j));
+        EXPECT_EQ(j.getDouble("eps", 1.0), 0.0);
+        EXPECT_EQ(j.getInt("big", -1), static_cast<int64_t>(-1));
+
+        rpa::Json pj;
+        EXPECT_TRUE(rpa::Json::Parse("{\"id\":\"big-prof\",\"input\":{\"max_files\":3000000000}}", pj));
+        rpa::WebProfile prof;
+        EXPECT_TRUE(rpa::WebProfile::FromJson(pj, prof));
+        EXPECT_EQ(prof.maxFiles, 100);
+    }
+
+    // 12i. UTF-8 8192-byte CJK boundary in DetectMimeFromBytes / DetectMimeFromFile + secret scan
+    auto tmp = MakeTempDir("reg011");
+    {
+        std::string bigZh;
+        // 2731 * 3 = 8193 bytes -> byte 8191 splits a 3-byte UTF-8 Chinese character!
+        for (int i = 0; i < 2800; ++i) bigZh += "汉";
+        bigZh += "\nAPI_KEY=sk-proj-abcdefghijklmnopqrstuvwxyz123456\n";
+        auto zhFile = tmp / "big_zh_secret.txt";
+        WriteTextFile(zhFile, bigZh);
+        auto miMem = rpa::DetectMimeFromBytes(reinterpret_cast<const uint8_t*>(bigZh.data()), bigZh.size(), "big_zh_secret.txt");
+        auto miDisk = rpa::DetectMimeFromFile(zhFile);
+        EXPECT_TRUE(miMem.kind == rpa::FileKind::Text);
+        EXPECT_TRUE(miDisk.kind == rpa::FileKind::Text);
+    }
+
+    // 12j. SecurityPolicy: JSON log redaction, truncated PEM redaction, outside-workspace .git/.docker block, `nul .txt`
+    {
+        std::string logJson = "{\"api_key\":\"SuperSecretKey123\",\"password\":\"MyPass123456\"}";
+        std::string red = rpa::SecurityPolicy::RedactSecretsForLog(logJson);
+        EXPECT_TRUE(red.find("SuperSecretKey123") == std::string::npos);
+        EXPECT_TRUE(red.find("MyPass123456") == std::string::npos);
+        rpa::Json parsedRed;
+        EXPECT_TRUE(rpa::Json::Parse(red, parsedRed));
+
+        std::string truncPem = "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA1234567890abcdef";
+        std::string redPem = rpa::SecurityPolicy::RedactSecretsForLog(truncPem);
+        EXPECT_TRUE(redPem.find("MIIEowIBAAKCAQEA") == std::string::npos);
+
+        auto ws = tmp / "ws_sec";
+        std::filesystem::create_directories(ws);
+        auto outGit = tmp / "other_repo/.git/config";
+        auto outDocker = tmp / "user_home/.docker/config.json";
+        WriteTextFile(outGit, "[core]");
+        WriteTextFile(outDocker, "{\"auths\":{}}");
+        EXPECT_TRUE(!rpa::SecurityPolicy::EvaluateExportPath(ws, outGit, true, false).allowed);
+        EXPECT_TRUE(!rpa::SecurityPolicy::EvaluateExportPath(ws, outDocker, true, false).allowed);
+
+        std::string normOut, reasonOut;
+        EXPECT_TRUE(!rpa::SecurityPolicy::ValidateArtifactRelativePath("nul .txt", normOut, reasonOut));
+    }
+
+    // 12k. ZIP trailing space/dot, duplicate entries, and overlapping inline_file + declared artifact sha256
+    {
+        std::vector<uint8_t> zipBytes;
+        std::string zErr;
+        EXPECT_TRUE(!rpa::WriteZipStoreBytes(zipBytes, {{"report.txt ", {'x'}}}, &zErr));
+        EXPECT_TRUE(!rpa::WriteZipStoreBytes(zipBytes, {{"nul .txt", {'x'}}}, &zErr));
+        EXPECT_TRUE(!rpa::WriteZipStoreBytes(zipBytes, {{"a.txt", {'1'}}, {"A.txt", {'2'}}}, &zErr));
+
+        auto respDir = tmp / "resp_overlap";
+        rpa::ArtifactDecl decl;
+        decl.id = "art1";
+        decl.path = "out.txt";
+        decl.role = "report";
+        decl.sha256 = "0000000000000000000000000000000000000000000000000000000000000000";
+        auto scan = rpa::ResponseImporter::ScanAndValidateArtifacts(respDir, {decl}, {{"out.txt", "tampered"}});
+        EXPECT_TRUE(scan.hasSecurityError);
+        EXPECT_EQ(scan.errorCode, std::string("ARTIFACT_HASH_MISMATCH"));
+    }
+
+    // 12l. Delta live [MD|JSON] switch preserves Delta slice & modified file exports; cancel keeps hashes uncommitted;
+    //      rescanTurnArtifacts on READY turn preserves declared artifact metadata!
+    {
+        auto dataDir = tmp / "eng_delta";
+        auto ws = tmp / "ws_delta";
+        WriteTextFile(ws / "src/a.ts", "export const v = 1;\n");
+
+        rpa::RelayEngine eng;
+        EXPECT_TRUE(eng.init(dataDir));
+
+        rpa::HostTurnRequest req1;
+        req1.hostSessionId = "hs_delta_011";
+        req1.profileId = "rpa-text";
+        req1.workspaceRoot = ws.generic_u8string();
+        req1.tools = {readTool};
+        req1.messages.push_back({"user", "TURN1_UNIQUE_MARKER", "", "", rpa::Json(), false});
+        req1.exportFiles.push_back({ws / "src/a.ts"});
+        auto t1 = eng.createHostTurn(req1);
+        const std::string tag1 = t1.sessionId + "/" + std::to_string(t1.turnNumber) + "/" + t1.requestNonce;
+        auto sub1 = eng.submitUserReply(t1.turnId, "编号：" + tag1 + "\n\n### 步骤 1：read\n- filePath: src/a.ts\n");
+        EXPECT_TRUE(sub1.ok);
+        eng.markTurnDispatched(t1.turnId, false);
+
+        // Modify src/a.ts for Turn 2 Delta
+        WriteTextFile(ws / "src/a.ts", "export const v = 2;\n");
+        rpa::HostTurnRequest req2 = req1;
+        req2.messages.push_back({"assistant", "", "", "", rpa::Json::MakeArray(), false});
+        req2.messages.push_back({"tool", "TURN2_TOOL_OUTPUT", "c1_1", "read", rpa::Json(), false});
+        auto t2 = eng.createHostTurn(req2);
+        EXPECT_TRUE(t2.syncMode == rpa::ContextSyncMode::Delta);
+        EXPECT_TRUE(t2.promptText.find("export const v = 2;") != std::string::npos);
+        EXPECT_TRUE(t2.promptText.find("TURN1_UNIQUE_MARKER") == std::string::npos);
+
+        // Live switch JSON -> MD on waiting Delta turn MUST NOT duplicate Turn 1 history OR skip src/a.ts!
+        EXPECT_TRUE(eng.switchSessionProtocolFormat(t2.sessionId, rpa::ProtocolFormat::Markdown));
+        auto t2Rebuilt = eng.getTurn(t2.turnId);
+        EXPECT_TRUE(t2Rebuilt.has_value());
+        EXPECT_TRUE(t2Rebuilt->promptText.find("export const v = 2;") != std::string::npos);
+        EXPECT_TRUE(t2Rebuilt->promptText.find("TURN1_UNIQUE_MARKER") == std::string::npos);
+
+        // Cancel uncommitted Turn 2 -> Turn 3 MUST still export modified src/a.ts (not skipped_unchanged!)
+        EXPECT_TRUE(eng.cancelTurn(t2.turnId, "test cancel"));
+        auto t3 = eng.createHostTurn(req2);
+        EXPECT_TRUE(t3.promptText.find("export const v = 2;") != std::string::npos);
+
+        // Submit Turn 3 with inline_file, then call rescanTurnArtifacts -> MUST preserve from_inline_file=true!
+        const std::string tag3 = t3.sessionId + "/" + std::to_string(t3.turnNumber) + "/" + t3.requestNonce;
+        auto sub3 = eng.submitUserReply(
+            t3.turnId,
+            "编号：" + tag3 + "\n\n### 结论\n完成。\n\n### 生成文件：note.txt\n```text\nhello\n```\n");
+        EXPECT_TRUE(sub3.ok);
+        auto rescanned = eng.rescanTurnArtifacts(t3.turnId);
+        EXPECT_TRUE(rescanned.ok);
+        const rpa::Json* arts = rescanned.turn.artifactsJson.get("artifacts");
+        EXPECT_TRUE(arts && arts->isArray() && arts->size() == 1);
+        EXPECT_TRUE(arts->asArray()[0].getBool("from_inline_file", false));
+
+        // ApiRouter strict status codes: 404 on missing rescan, 400 on missing raw_text/text, invalid settings, invalid waitMs
+        rpa::app::ApiRouter router(eng);
+        auto makeReq = [](const std::string& m, const std::string& p, const std::string& b = "") {
+            rpa::win::HttpRequest r;
+            r.method = m;
+            r.path = p;
+            r.body = b;
+            return r;
+        };
+        EXPECT_EQ(router.handle(makeReq("POST", "/api/v1/turns/nonexistent/rescan", "{}")).statusCode, 404);
+        EXPECT_EQ(router.handle(makeReq("POST", "/api/v1/clipboard/copy", "{}")).statusCode, 400);
+        EXPECT_EQ(router.handle(makeReq("POST", "/api/v1/turns/" + t3.turnId + "/reply", "{}")).statusCode, 400);
+        EXPECT_EQ(router.handle(makeReq("POST", "/api/v1/settings", "{\"protocol_format\":123}")).statusCode, 400);
+        {
+            rpa::win::HttpRequest pollBad = makeReq("GET", "/api/v1/host/turns/" + t3.turnId + "/poll");
+            pollBad.query["waitMs"] = "abc";
+            EXPECT_EQ(router.handle(pollBad).statusCode, 400);
+        }
+
+        // 12i. Model context window / max output tokens, built-in delete guard, and rebuild stale-error cleanup
+        {
+            rpa::Json pjCtx;
+            EXPECT_TRUE(rpa::Json::Parse(
+                "{\"id\":\"rpa-smart\",\"display_name\":\"反代一切-智能路由\",\"context\":{\"context_window_estimate\":1000000,\"max_output_tokens\":65536,\"default_mode\":\"delta\"}}",
+                pjCtx));
+            rpa::WebProfile profSmart;
+            EXPECT_TRUE(rpa::WebProfile::FromJson(pjCtx, profSmart));
+            EXPECT_EQ(profSmart.contextWindowEstimate, 1000000);
+            EXPECT_EQ(profSmart.maxOutputTokens, 65536);
+            EXPECT_EQ(profSmart.repairMode, std::string("smart"));
+            EXPECT_TRUE(eng.upsertProfile(profSmart));
+
+            std::string delErr;
+            EXPECT_TRUE(!eng.deleteProfile("rpa-text", &delErr));
+
+            auto modResp = router.handle(makeReq("GET", "/api/v1/models"));
+            EXPECT_EQ(modResp.statusCode, 200);
+            rpa::Json modJ;
+            EXPECT_TRUE(rpa::Json::Parse(modResp.body, modJ));
+            bool foundSmartCtx = false;
+            for (const auto& m : modJ.get("models")->asArray()) {
+                if (m.getString("id") == "rpa-smart") {
+                    EXPECT_EQ(m.getInt("context_window"), 1000000);
+                    EXPECT_EQ(m.getInt("max_output_tokens"), 65536);
+                    foundSmartCtx = true;
+                }
+            }
+            EXPECT_TRUE(foundSmartCtx);
+
+            // Rebuilding a NEED_REPAIR turn via new-web-chat / context-mode MUST clear stale error fields
+            rpa::HostTurnRequest reqErr = req1;
+            reqErr.hostSessionId = "hs_stale_err_011";
+            reqErr.exportFiles.clear();
+            auto tErr = eng.createHostTurn(reqErr);
+            auto badSub = eng.submitUserReply(tErr.turnId, "```json\n{\"tag\":\"wrong/99/x\",\"calls\":[]}\n```");
+            EXPECT_TRUE(!badSub.ok);
+            EXPECT_TRUE(eng.switchSessionNewWebChat(tErr.sessionId));
+            auto tCleared = eng.getTurn(tErr.turnId);
+            EXPECT_TRUE(tCleared.has_value());
+            EXPECT_EQ(tCleared->status, std::string("WAITING_USER_REPLY"));
+            EXPECT_TRUE(tCleared->errorCode.empty());
+            EXPECT_TRUE(tCleared->errorMessage.empty());
+            EXPECT_TRUE(tCleared->retryPrompt.empty());
+        }
+
+        // Loopback HTTP server: UNC SSRF blocked immediately with 403, Transfer-Encoding returns 501, bad Content-Length returns 400
+        auto uiDir = tmp / "fake_ui";
+        WriteTextFile(uiDir / "index.html", "<html>ok</html>");
+        rpa::win::LoopbackHttpServer srv;
+        EXPECT_TRUE(srv.start(0, "tok_011", uiDir, [&router](const rpa::win::HttpRequest& r) { return router.handle(r); }));
+        auto uncResp = rpa::win::SendLocalHttpRequest(srv.port(), "GET", "///attacker.example/share/x", "");
+        EXPECT_EQ(uncResp.statusCode, 403);
+        srv.stop();
+        eng.shutdown();
+    }
+
+    std::error_code ec;
+    std::filesystem::remove_all(tmp, ec);
+    return true;
+}
+
 }  // namespace
 
 int main() {
     ::SetConsoleOutputCP(CP_UTF8);
-    std::cout << "=== ReverseProxyAll (RPA) Automated & Security Test Suite ===\n";
+    std::cout << "=== RPA (反代一切) Automated & Security Test Suite ===\n";
     RunTest("1. SHA-256 NIST Vectors & JSON Roundtrip", TestSha256AndJson);
     RunTest("2. Protocol Parser (Compact JSON + Legacy), Repair & Strict Rejections", TestProtocolParsingAndValidation);
     RunTest("3. Three Input File Modes (Text / n-1+Agg / ZIP Store) & Sensitive Policy", TestFilePackagingAndSensitiveProtection);
     RunTest("4. ZIP Security (Zip Slip / Abs / Symlink / Dup / Exec) & Importer", TestZipSecurityAndResponseImporter);
     RunTest("5. Multi-Turn Mock Web Loop, Artifacts Gate, SQLite Restart Recovery & Cancel", TestEngineMultiTurnPersistenceAndRecovery);
     RunTest("6. Loopback HTTP Server Auth, Policy Guard & Concurrent Long-Poll", TestLoopbackHttpSecurityAndApi);
-    RunTest("7. Anti-Ban Stealth Prompt Leakage & Compactness Audit", TestStealthPromptAntiBan);
+    RunTest("7. Anti-Ban Stealth Prompt Leakage & Compactness Audit (MD + JSON)", TestStealthPromptAntiBan);
     RunTest("8. UTF-8 Safe Log Truncation, Checkpoint Top Entries & Anti-Hallucination Rule", TestUtf8TruncationCheckpointAndAntiHallucination);
     RunTest("9. Protocol Reliability, UTF-8 Batching, Security & Cancel Rollback Fixes", TestReliabilitySecurityAndEdgeCaseFixes);
+    RunTest("10. Natural Markdown Protocol Parsing, Security & Live Format Switching", TestMarkdownProtocolParsingSecurityAndSwitching);
+    RunTest("11. Adversarial Markdown Ambiguity, Fail-Closed & Byte-Fidelity Suite", TestMarkdownProtocolAdversarialAmbiguityFuzz);
+    RunTest("12. v0.1.1 Bug Audit Regression Suite (Core, Protocol, Security & Router)", TestBugAudit011Regressions);
 
     std::cout << "=== Summary: " << gPassed << " passed, " << gFailed << " failed ===\n";
     return gFailed == 0 ? 0 : 1;

@@ -46,6 +46,7 @@ struct PromptBuildInput {
     std::vector<std::string> workspaceTopEntries;
     CheckpointSummary checkpoint;
     std::string language = "zh";
+    ProtocolFormat protocolFormat = ProtocolFormat::Json;
 };
 
 // Deterministic summary for very large terminal/test outputs while preserving errors & stack traces.

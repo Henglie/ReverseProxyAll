@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cmath>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -42,7 +43,11 @@ public:
     double asDouble(double def = 0.0) const { return isNumber() ? num_ : def; }
     int64_t asInt(int64_t def = 0) const {
         if (!isNumber()) return def;
-        return isInt_ ? intVal_ : static_cast<int64_t>(num_);
+        if (isInt_) return intVal_;
+        if (!std::isfinite(num_) || num_ < -9223372036854775808.0 || num_ >= 9223372036854775808.0) {
+            return def;
+        }
+        return static_cast<int64_t>(num_);
     }
     const std::string& asString() const {
         static const std::string kEmpty;

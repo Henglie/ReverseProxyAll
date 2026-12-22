@@ -35,6 +35,7 @@ Json SessionRecord::toJson() const {
     j["profile_id"] = profileId;
     j["workspace_root"] = workspaceRoot;
     j["context_mode"] = ContextSyncModeToString(contextMode);
+    j["protocol_format"] = ProtocolFormatToString(protocolFormat);
     j["web_chat_epoch"] = webChatEpoch;
     j["sent_message_count"] = sentMessageCount;
     j["current_turn"] = currentTurn;
@@ -54,6 +55,7 @@ Json TurnRecord::toJson(bool includeHeavy) const {
     j["tool_manifest_version"] = toolManifestVersion;
     j["status"] = status;
     j["sync_mode"] = ContextSyncModeToString(syncMode);
+    j["protocol_format"] = ProtocolFormatToString(protocolFormat);
     j["committed"] = committed;
     j["error_code"] = errorCode;
     j["error_message"] = errorMessage;
@@ -154,6 +156,7 @@ bool StateStore::migrateSchema(std::string* err) {
             profile_id TEXT NOT NULL,
             workspace_root TEXT,
             context_mode TEXT NOT NULL,
+            protocol_format TEXT NOT NULL DEFAULT 'json',
             web_chat_epoch INTEGER NOT NULL DEFAULT 1,
             sent_message_count INTEGER NOT NULL DEFAULT 0,
             current_turn INTEGER NOT NULL DEFAULT 0,
@@ -172,6 +175,7 @@ bool StateStore::migrateSchema(std::string* err) {
             tool_manifest_version TEXT,
             status TEXT NOT NULL,
             sync_mode TEXT NOT NULL,
+            protocol_format TEXT NOT NULL DEFAULT 'json',
             request_json TEXT,
             prompt_text TEXT,
             manifest_json TEXT,
@@ -260,6 +264,34 @@ bool StateStore::migrateSchema(std::string* err) {
             return false;
         }
     }
+
+    // Safely migrate existing databases to add `protocol_format` column on sessions and turns.
+    auto ensureColumn = [&](const char* table, const char* column, const char* alterSql) -> bool {
+        bool hasCol = false;
+        sqlite3_stmt* cst = nullptr;
+        std::string pragma = std::string("PRAGMA table_info(") + table + ");";
+        if (sqlite3_prepare_v2(db_, pragma.c_str(), -1, &cst, nullptr) == SQLITE_OK) {
+            while (sqlite3_step(cst) == SQLITE_ROW) {
+                if (ColText(cst, 1) == column) {
+                    hasCol = true;
+                    break;
+                }
+            }
+            sqlite3_finalize(cst);
+        }
+        if (!hasCol) {
+            if (!execSql(alterSql, err)) return false;
+        }
+        return true;
+    };
+    if (!ensureColumn("sessions", "protocol_format",
+                      "ALTER TABLE sessions ADD COLUMN protocol_format TEXT NOT NULL DEFAULT 'json';")) {
+        return false;
+    }
+    if (!ensureColumn("turns", "protocol_format",
+                      "ALTER TABLE turns ADD COLUMN protocol_format TEXT NOT NULL DEFAULT 'json';")) {
+        return false;
+    }
     return true;
 }
 
@@ -345,9 +377,9 @@ bool StateStore::upsertSession(const SessionRecord& s, std::string* err) {
     if (!db_) return false;
     const char* sql = R"SQL(
         INSERT OR REPLACE INTO sessions
-        (session_id, host_type, host_session_id, profile_id, workspace_root, context_mode,
+        (session_id, host_type, host_session_id, profile_id, workspace_root, context_mode, protocol_format,
          web_chat_epoch, sent_message_count, current_turn, status, created_at, updated_at, checkpoint_json)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     )SQL";
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &st, nullptr) != SQLITE_OK) {
@@ -355,6 +387,7 @@ bool StateStore::upsertSession(const SessionRecord& s, std::string* err) {
         return false;
     }
     std::string modeStr = ContextSyncModeToString(s.contextMode);
+    std::string protoStr = ProtocolFormatToString(s.protocolFormat);
     std::string cpStr = s.checkpointJson.dump();
     sqlite3_bind_text(st, 1, s.sessionId.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 2, s.hostType.c_str(), -1, SQLITE_TRANSIENT);
@@ -362,13 +395,14 @@ bool StateStore::upsertSession(const SessionRecord& s, std::string* err) {
     sqlite3_bind_text(st, 4, s.profileId.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 5, s.workspaceRoot.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 6, modeStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 7, s.webChatEpoch);
-    sqlite3_bind_int(st, 8, s.sentMessageCount);
-    sqlite3_bind_int(st, 9, s.currentTurn);
-    sqlite3_bind_text(st, 10, s.status.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 11, s.createdAt.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 12, s.updatedAt.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 13, cpStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 7, protoStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 8, s.webChatEpoch);
+    sqlite3_bind_int(st, 9, s.sentMessageCount);
+    sqlite3_bind_int(st, 10, s.currentTurn);
+    sqlite3_bind_text(st, 11, s.status.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 12, s.createdAt.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 13, s.updatedAt.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 14, cpStr.c_str(), -1, SQLITE_TRANSIENT);
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
     if (rc != SQLITE_DONE) {
@@ -388,13 +422,14 @@ SessionRecord ReadSessionRow(sqlite3_stmt* st) {
     s.profileId = ColText(st, 3);
     s.workspaceRoot = ColText(st, 4);
     s.contextMode = ContextSyncModeFromString(ColText(st, 5));
-    s.webChatEpoch = sqlite3_column_int(st, 6);
-    s.sentMessageCount = sqlite3_column_int(st, 7);
-    s.currentTurn = sqlite3_column_int(st, 8);
-    s.status = ColText(st, 9);
-    s.createdAt = ColText(st, 10);
-    s.updatedAt = ColText(st, 11);
-    s.checkpointJson = ParseJsonOrEmptyObj(ColText(st, 12));
+    s.protocolFormat = ProtocolFormatFromString(ColText(st, 6));
+    s.webChatEpoch = sqlite3_column_int(st, 7);
+    s.sentMessageCount = sqlite3_column_int(st, 8);
+    s.currentTurn = sqlite3_column_int(st, 9);
+    s.status = ColText(st, 10);
+    s.createdAt = ColText(st, 11);
+    s.updatedAt = ColText(st, 12);
+    s.checkpointJson = ParseJsonOrEmptyObj(ColText(st, 13));
     return s;
 }
 
@@ -407,21 +442,22 @@ TurnRecord ReadTurnRow(sqlite3_stmt* st) {
     t.toolManifestVersion = ColText(st, 4);
     t.status = ColText(st, 5);
     t.syncMode = ContextSyncModeFromString(ColText(st, 6));
-    t.requestJson = ParseJsonOrEmptyObj(ColText(st, 7));
-    t.promptText = ColText(st, 8);
-    t.manifestJson = ParseJsonOrEmptyObj(ColText(st, 9));
-    t.uploadFilesJson = ParseJsonOrEmptyArr(ColText(st, 10));
-    t.warningsJson = ParseJsonOrEmptyArr(ColText(st, 11));
-    t.rawResponse = ColText(st, 12);
-    t.parsedResponseJson = ParseJsonOrEmptyObj(ColText(st, 13));
-    t.repairDiffJson = ParseJsonOrEmptyArr(ColText(st, 14));
-    t.errorCode = ColText(st, 15);
-    t.errorMessage = ColText(st, 16);
-    t.retryPrompt = ColText(st, 17);
-    t.artifactsJson = ParseJsonOrEmptyObj(ColText(st, 18));
-    t.committed = sqlite3_column_int(st, 19) != 0;
-    t.createdAt = ColText(st, 20);
-    t.updatedAt = ColText(st, 21);
+    t.protocolFormat = ProtocolFormatFromString(ColText(st, 7));
+    t.requestJson = ParseJsonOrEmptyObj(ColText(st, 8));
+    t.promptText = ColText(st, 9);
+    t.manifestJson = ParseJsonOrEmptyObj(ColText(st, 10));
+    t.uploadFilesJson = ParseJsonOrEmptyArr(ColText(st, 11));
+    t.warningsJson = ParseJsonOrEmptyArr(ColText(st, 12));
+    t.rawResponse = ColText(st, 13);
+    t.parsedResponseJson = ParseJsonOrEmptyObj(ColText(st, 14));
+    t.repairDiffJson = ParseJsonOrEmptyArr(ColText(st, 15));
+    t.errorCode = ColText(st, 16);
+    t.errorMessage = ColText(st, 17);
+    t.retryPrompt = ColText(st, 18);
+    t.artifactsJson = ParseJsonOrEmptyObj(ColText(st, 19));
+    t.committed = sqlite3_column_int(st, 20) != 0;
+    t.createdAt = ColText(st, 21);
+    t.updatedAt = ColText(st, 22);
     return t;
 }
 
@@ -430,7 +466,7 @@ TurnRecord ReadTurnRow(sqlite3_stmt* st) {
 std::optional<SessionRecord> StateStore::getSession(const std::string& sessionId) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return std::nullopt;
-    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode,"
+    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode, protocol_format,"
                       " web_chat_epoch, sent_message_count, current_turn, status, created_at, updated_at, checkpoint_json"
                       " FROM sessions WHERE session_id = ?;";
     sqlite3_stmt* st = nullptr;
@@ -446,7 +482,7 @@ std::optional<SessionRecord> StateStore::getSession(const std::string& sessionId
 std::optional<SessionRecord> StateStore::findSessionByHostId(const std::string& hostType, const std::string& hostSessionId) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_ || hostSessionId.empty()) return std::nullopt;
-    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode,"
+    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode, protocol_format,"
                       " web_chat_epoch, sent_message_count, current_turn, status, created_at, updated_at, checkpoint_json"
                       " FROM sessions WHERE host_type = ? AND host_session_id = ? ORDER BY updated_at DESC LIMIT 1;";
     sqlite3_stmt* st = nullptr;
@@ -464,7 +500,7 @@ std::vector<SessionRecord> StateStore::listSessions(int limit) {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<SessionRecord> out;
     if (!db_) return out;
-    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode,"
+    const char* sql = "SELECT session_id, host_type, host_session_id, profile_id, workspace_root, context_mode, protocol_format,"
                       " web_chat_epoch, sent_message_count, current_turn, status, created_at, updated_at, checkpoint_json"
                       " FROM sessions ORDER BY updated_at DESC LIMIT ?;";
     sqlite3_stmt* st = nullptr;
@@ -476,16 +512,18 @@ std::vector<SessionRecord> StateStore::listSessions(int limit) {
     return out;
 }
 
-bool StateStore::upsertTurn(const TurnRecord& t, std::string* err) {
-    std::lock_guard<std::mutex> lk(mu_);
-    if (!db_) return false;
+bool StateStore::upsertTurnLocked(const TurnRecord& t, std::string* err) {
+    if (!db_) {
+        if (err) *err = "database is not open";
+        return false;
+    }
     const char* sql = R"SQL(
         INSERT OR REPLACE INTO turns
-        (turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode,
+        (turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode, protocol_format,
          request_json, prompt_text, manifest_json, upload_files_json, warnings_json,
          raw_response, parsed_response_json, repair_diff_json, error_code, error_message,
          retry_prompt, artifacts_json, committed, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
     )SQL";
     sqlite3_stmt* st = nullptr;
     if (sqlite3_prepare_v2(db_, sql, -1, &st, nullptr) != SQLITE_OK) {
@@ -493,6 +531,7 @@ bool StateStore::upsertTurn(const TurnRecord& t, std::string* err) {
         return false;
     }
     std::string syncStr = ContextSyncModeToString(t.syncMode);
+    std::string protoStr = ProtocolFormatToString(t.protocolFormat);
     std::string reqStr = t.requestJson.dump();
     std::string manStr = t.manifestJson.dump();
     std::string upStr = t.uploadFilesJson.dump();
@@ -508,21 +547,22 @@ bool StateStore::upsertTurn(const TurnRecord& t, std::string* err) {
     sqlite3_bind_text(st, 5, t.toolManifestVersion.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 6, t.status.c_str(), -1, SQLITE_TRANSIENT);
     sqlite3_bind_text(st, 7, syncStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 8, reqStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 9, t.promptText.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 10, manStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 11, upStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 12, warnStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 13, t.rawResponse.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 14, parsedStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 15, repStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 16, t.errorCode.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 17, t.errorMessage.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 18, t.retryPrompt.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 19, artStr.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_int(st, 20, t.committed ? 1 : 0);
-    sqlite3_bind_text(st, 21, t.createdAt.c_str(), -1, SQLITE_TRANSIENT);
-    sqlite3_bind_text(st, 22, t.updatedAt.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 8, protoStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 9, reqStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 10, t.promptText.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 11, manStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 12, upStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 13, warnStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 14, t.rawResponse.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 15, parsedStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 16, repStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 17, t.errorCode.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 18, t.errorMessage.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 19, t.retryPrompt.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 20, artStr.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_int(st, 21, t.committed ? 1 : 0);
+    sqlite3_bind_text(st, 22, t.createdAt.c_str(), -1, SQLITE_TRANSIENT);
+    sqlite3_bind_text(st, 23, t.updatedAt.c_str(), -1, SQLITE_TRANSIENT);
 
     int rc = sqlite3_step(st);
     sqlite3_finalize(st);
@@ -533,10 +573,15 @@ bool StateStore::upsertTurn(const TurnRecord& t, std::string* err) {
     return true;
 }
 
+bool StateStore::upsertTurn(const TurnRecord& t, std::string* err) {
+    std::lock_guard<std::mutex> lk(mu_);
+    return upsertTurnLocked(t, err);
+}
+
 std::optional<TurnRecord> StateStore::getTurn(const std::string& turnId) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return std::nullopt;
-    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode,"
+    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode, protocol_format,"
                       " request_json, prompt_text, manifest_json, upload_files_json, warnings_json,"
                       " raw_response, parsed_response_json, repair_diff_json, error_code, error_message,"
                       " retry_prompt, artifacts_json, committed, created_at, updated_at"
@@ -555,7 +600,7 @@ std::vector<TurnRecord> StateStore::listSessionTurns(const std::string& sessionI
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<TurnRecord> out;
     if (!db_) return out;
-    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode,"
+    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode, protocol_format,"
                       " request_json, prompt_text, manifest_json, upload_files_json, warnings_json,"
                       " raw_response, parsed_response_json, repair_diff_json, error_code, error_message,"
                       " retry_prompt, artifacts_json, committed, created_at, updated_at"
@@ -573,7 +618,7 @@ std::vector<TurnRecord> StateStore::listActiveTurns() {
     std::lock_guard<std::mutex> lk(mu_);
     std::vector<TurnRecord> out;
     if (!db_) return out;
-    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode,"
+    const char* sql = "SELECT turn_id, session_id, turn_number, request_nonce, tool_manifest_version, status, sync_mode, protocol_format,"
                       " request_json, prompt_text, manifest_json, upload_files_json, warnings_json,"
                       " raw_response, parsed_response_json, repair_diff_json, error_code, error_message,"
                       " retry_prompt, artifacts_json, committed, created_at, updated_at"
@@ -621,6 +666,72 @@ bool StateStore::recordCommittedCall(const std::string& callId,
     return true;
 }
 
+bool StateStore::commitTurnWithCalls(const TurnRecord& turn,
+                                     const std::vector<CommittedCallInsert>& calls,
+                                     std::string* failedCallId,
+                                     std::string* err) {
+    std::lock_guard<std::mutex> lk(mu_);
+    if (!db_) {
+        if (err) *err = "database is not open";
+        return false;
+    }
+    char* errmsg = nullptr;
+    if (sqlite3_exec(db_, "BEGIN IMMEDIATE;", nullptr, nullptr, &errmsg) != SQLITE_OK) {
+        if (err) *err = errmsg ? errmsg : sqlite3_errmsg(db_);
+        if (errmsg) sqlite3_free(errmsg);
+        return false;
+    }
+
+    auto rollback = [&]() {
+        sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+    };
+
+    if (!calls.empty()) {
+        const char* sql = "INSERT INTO committed_calls (call_id, session_id, turn_id, tool_name, arguments_json, has_side_effects, committed_at)"
+                          " VALUES (?, ?, ?, ?, ?, ?, ?);";
+        sqlite3_stmt* st = nullptr;
+        if (sqlite3_prepare_v2(db_, sql, -1, &st, nullptr) != SQLITE_OK) {
+            if (err) *err = sqlite3_errmsg(db_);
+            rollback();
+            return false;
+        }
+        std::string now = CurrentIso8601Utc();
+        for (const auto& c : calls) {
+            sqlite3_reset(st);
+            sqlite3_clear_bindings(st);
+            sqlite3_bind_text(st, 1, c.callId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 2, c.sessionId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 3, c.turnId.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 4, c.toolName.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_text(st, 5, c.argsJson.c_str(), -1, SQLITE_TRANSIENT);
+            sqlite3_bind_int(st, 6, c.hasSideEffects ? 1 : 0);
+            sqlite3_bind_text(st, 7, now.c_str(), -1, SQLITE_TRANSIENT);
+            int rc = sqlite3_step(st);
+            if (rc != SQLITE_DONE) {
+                if (failedCallId) *failedCallId = c.callId;
+                if (err) *err = sqlite3_errmsg(db_);
+                sqlite3_finalize(st);
+                rollback();
+                return false;
+            }
+        }
+        sqlite3_finalize(st);
+    }
+
+    if (!upsertTurnLocked(turn, err)) {
+        rollback();
+        return false;
+    }
+
+    if (sqlite3_exec(db_, "COMMIT;", nullptr, nullptr, &errmsg) != SQLITE_OK) {
+        if (err) *err = errmsg ? errmsg : sqlite3_errmsg(db_);
+        if (errmsg) sqlite3_free(errmsg);
+        rollback();
+        return false;
+    }
+    return true;
+}
+
 std::set<std::string> StateStore::getSessionCommittedCallIds(const std::string& sessionId) {
     std::lock_guard<std::mutex> lk(mu_);
     std::set<std::string> out;
@@ -635,14 +746,15 @@ std::set<std::string> StateStore::getSessionCommittedCallIds(const std::string& 
     return out;
 }
 
-bool StateStore::isCallIdCommitted(const std::string& callId) {
+bool StateStore::isCallIdCommitted(const std::string& sessionId, const std::string& callId) {
     std::lock_guard<std::mutex> lk(mu_);
     if (!db_) return false;
-    const char* sql = "SELECT 1 FROM committed_calls WHERE call_id = ? LIMIT 1;";
+    const char* sql = "SELECT 1 FROM committed_calls WHERE session_id = ? AND call_id = ? LIMIT 1;";
     sqlite3_stmt* st = nullptr;
     bool found = false;
     if (sqlite3_prepare_v2(db_, sql, -1, &st, nullptr) == SQLITE_OK) {
-        sqlite3_bind_text(st, 1, callId.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 1, sessionId.c_str(), -1, SQLITE_TRANSIENT);
+        sqlite3_bind_text(st, 2, callId.c_str(), -1, SQLITE_TRANSIENT);
         found = (sqlite3_step(st) == SQLITE_ROW);
         sqlite3_finalize(st);
     }

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace rpa {
@@ -110,7 +111,31 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
     };
 
     std::vector<LoadedFile> loaded;
+    std::set<std::string> seenLowerRelPaths;
     int fileCounter = 0;
+
+    auto deduplicateRelPath = [&](const std::string& rawRel) -> std::string {
+        auto toLower = [](std::string s) {
+            std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            return s;
+        };
+        if (seenLowerRelPaths.insert(toLower(rawRel)).second) return rawRel;
+        auto slash = rawRel.find_last_of('/');
+        auto dot = rawRel.find_last_of('.');
+        std::string stem = rawRel;
+        std::string ext;
+        if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) {
+            stem = rawRel.substr(0, dot);
+            ext = rawRel.substr(dot);
+        }
+        for (int n = 2; n < 10000; ++n) {
+            std::string candidate = stem + "_" + std::to_string(n) + ext;
+            if (seenLowerRelPaths.insert(toLower(candidate)).second) return candidate;
+        }
+        return rawRel;
+    };
 
     for (const auto& cand : req.candidates) {
         ++fileCounter;
@@ -121,7 +146,8 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
 
         auto decision = SecurityPolicy::EvaluateExportPath(
             req.workspaceRoot, cand.sourcePath, cand.explicitOutsideApproved, cand.explicitSensitiveApproved);
-        lf.meta.relativePath = decision.relativePath.empty() ? cand.sourcePath.filename().u8string() : decision.relativePath;
+        std::string baseRel = decision.relativePath.empty() ? cand.sourcePath.filename().u8string() : decision.relativePath;
+        lf.meta.relativePath = decision.allowed ? deduplicateRelPath(baseRel) : baseRel;
 
         if (!decision.allowed) {
             lf.meta.transport = "blocked_policy";
@@ -200,6 +226,8 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
     std::filesystem::path attachDir = req.turnRequestDir / "attachments";
     std::error_code ec;
     if (!req.turnRequestDir.empty()) {
+        std::filesystem::remove_all(attachDir, ec);
+        ec.clear();
         std::filesystem::create_directories(attachDir, ec);
     }
 
@@ -272,6 +300,21 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
             if (res.textBatches.size() > 1) {
                 res.warnings.push_back("Plain-text payload split into " + std::to_string(res.textBatches.size())
                                        + " batches to respect text_batch_max_chars without truncation.");
+                // Persist overflow batches (2..N) in attachments/ so no batch is ever silently lost.
+                if (!req.turnRequestDir.empty()) {
+                    for (size_t bi = 1; bi < res.textBatches.size(); ++bi) {
+                        std::string fname = "batch_" + std::to_string(bi + 1) + "_of_" + std::to_string(res.textBatches.size()) + ".txt";
+                        std::filesystem::path bp = attachDir / fname;
+                        std::ofstream bfs(bp, std::ios::binary | std::ios::trunc);
+                        bfs.write(res.textBatches[bi].data(), static_cast<std::streamsize>(res.textBatches[bi].size()));
+                        if (bfs.good()) {
+                            res.uploadFilePaths.push_back(bp);
+                        } else {
+                            res.ok = false;
+                            res.warnings.push_back("Failed writing overflow text batch file: " + fname);
+                        }
+                    }
+                }
             }
         }
     }
@@ -310,6 +353,13 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
                 std::ofstream ofs(dst, std::ios::binary | std::ios::trunc);
                 if (!lf->bytes.empty()) {
                     ofs.write(reinterpret_cast<const char*>(lf->bytes.data()), static_cast<std::streamsize>(lf->bytes.size()));
+                }
+                if (!ofs.good()) {
+                    res.ok = false;
+                    res.warnings.push_back("Failed writing attachment file: " + dst.filename().u8string());
+                    lf->meta.transport = "skipped_write_error";
+                    res.entries.push_back(lf->meta);
+                    continue;
                 }
                 lf->meta.transport = "standalone_attachment";
                 lf->meta.aggregated = false;
@@ -351,6 +401,13 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
                 if (!lf->bytes.empty()) {
                     ofs.write(reinterpret_cast<const char*>(lf->bytes.data()), static_cast<std::streamsize>(lf->bytes.size()));
                 }
+                if (!ofs.good()) {
+                    res.ok = false;
+                    res.warnings.push_back("Failed writing attachment file: " + dst.filename().u8string());
+                    lf->meta.transport = "skipped_write_error";
+                    res.entries.push_back(lf->meta);
+                    continue;
+                }
                 lf->meta.transport = "standalone_attachment";
                 lf->meta.aggregated = false;
                 res.uploadFilePaths.push_back(dst);
@@ -383,7 +440,12 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
                     std::filesystem::path aggPath = attachDir / "aggregate_texts.txt";
                     std::ofstream ofs(aggPath, std::ios::binary | std::ios::trunc);
                     ofs.write(aggContent.data(), static_cast<std::streamsize>(aggContent.size()));
-                    res.uploadFilePaths.push_back(aggPath);
+                    if (ofs.good()) {
+                        res.uploadFilePaths.push_back(aggPath);
+                    } else {
+                        res.ok = false;
+                        res.warnings.push_back("Failed writing aggregate_texts.txt");
+                    }
                 }
             } else {
                 for (auto* lf : textOverflow) {
@@ -444,6 +506,9 @@ PackagedTurnFiles PackageTurnFiles(const PackageFilesRequest& req) {
         Json filesArr = Json::MakeArray();
         for (const auto& e : res.entries) filesArr.push(e.toJson());
         manifest["files"] = std::move(filesArr);
+        Json warnsArr = Json::MakeArray();
+        for (const auto& w : res.warnings) warnsArr.push(w);
+        manifest["warnings"] = std::move(warnsArr);
         res.manifestJson = manifest;
 
         auto strToBytes = [](const std::string& s) {

@@ -1,5 +1,6 @@
 #include "core/json.h"
 
+#include <charconv>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -237,15 +238,58 @@ private:
                 return true;
             }
         }
-        char* endp = nullptr;
-        errno = 0;
-        double dv = std::strtod(token.c_str(), &endp);
-        if (errno != 0 || !endp || *endp != '\0' || !std::isfinite(dv)) {
-            setErr("number out of range: " + token);
-            return false;
+        double dv = 0.0;
+        const char* tokBegin = token.data();
+        const char* tokEnd = token.data() + token.size();
+        auto fc = std::from_chars(tokBegin, tokEnd, dv);
+        if (fc.ec == std::errc() && fc.ptr == tokEnd && std::isfinite(dv)) {
+            out = Json(dv);
+            return true;
         }
-        out = Json(dv);
-        return true;
+        if (fc.ec == std::errc::result_out_of_range && fc.ptr == tokEnd) {
+            // Distinguish IEEE-754 underflow (valid JSON -> +/-0.0) from overflow (reject).
+            size_t i = (!token.empty() && token[0] == '-') ? 1 : 0;
+            size_t expPos = token.find_first_of("eE", i);
+            size_t mantEnd = (expPos == std::string::npos) ? token.size() : expPos;
+            size_t dotPos = token.find('.', i);
+            if (dotPos == std::string::npos || dotPos > mantEnd) dotPos = mantEnd;
+            size_t sigPos = std::string::npos;
+            for (size_t k = i; k < mantEnd; ++k) {
+                if (token[k] >= '1' && token[k] <= '9') {
+                    sigPos = k;
+                    break;
+                }
+            }
+            if (sigPos == std::string::npos) {
+                out = Json((!token.empty() && token[0] == '-') ? -0.0 : 0.0);
+                return true;
+            }
+            long long mantissaExp = (sigPos < dotPos)
+                ? static_cast<long long>(dotPos - sigPos) - 1
+                : -static_cast<long long>(sigPos - dotPos);
+            long long expVal = 0;
+            if (expPos != std::string::npos && expPos + 1 < token.size()) {
+                size_t ep = expPos + 1;
+                bool negExp = false;
+                if (token[ep] == '+' || token[ep] == '-') {
+                    negExp = (token[ep] == '-');
+                    ++ep;
+                }
+                while (ep < token.size() && token[ep] >= '0' && token[ep] <= '9') {
+                    if (expVal < 10000000LL) {
+                        expVal = expVal * 10 + (token[ep] - '0');
+                    }
+                    ++ep;
+                }
+                if (negExp) expVal = -expVal;
+            }
+            if (mantissaExp + expVal < 0) {
+                out = Json((!token.empty() && token[0] == '-') ? -0.0 : 0.0);
+                return true;
+            }
+        }
+        setErr("number out of range: " + token);
+        return false;
     }
 
     bool parseArray(Json& out, int depth) {

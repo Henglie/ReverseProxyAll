@@ -1,6 +1,7 @@
 #pragma once
 
 #include "core/json.h"
+#include "core/profile.h"
 
 #include <map>
 #include <set>
@@ -75,6 +76,7 @@ struct TurnExpectation {
     std::vector<HostToolDef> tools;
     std::set<std::string> committedCallIds;
     std::string language = "zh";
+    ProtocolFormat protocolFormat = ProtocolFormat::Json;
 };
 
 struct ParseValidationResult {

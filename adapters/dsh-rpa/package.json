@@ -1,7 +1,7 @@
 {
   "name": "dsh-rpa",
-  "version": "0.0.1",
-  "description": "Reverse Proxy All (RPA/1) human-in-the-loop LLM adapter plugin for DeepSeek Harness (DSH).",
+  "version": "0.1.1",
+  "description": "RPA (反代一切) human-in-the-loop LLM relay plugin for DeepSeek Harness (DSH).",
   "keywords": [
     "dsh",
     "dsh-plugin",
@@ -9,26 +9,42 @@
     "llm-adapter",
     "rpa"
   ],
+  "author": "Henglie",
   "license": "Apache-2.0",
   "type": "module",
   "main": "dist/index.js",
-  "types": "dist/index.d.ts",
+  "icon": "./icon.png",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Henglie/ReverseProxyAll.git"
+  },
+  "homepage": "https://github.com/Henglie/ReverseProxyAll#readme",
+  "bugs": {
+    "url": "https://github.com/Henglie/ReverseProxyAll/issues"
+  },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./icon": "./icon.png",
+    "./locale/*": "./locale/*.json",
     "./package.json": "./package.json"
   },
   "files": [
     "dist",
+    "icon.png",
+    "locale",
     "cordis.patch.yml",
-    "scripts",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "NOTICE"
   ],
   "dsh": {
     "bundle": {
-      "patch": "./cordis.patch.yml"
+      "patch": "./cordis.patch.yml",
+      "platforms": [
+        "win32"
+      ]
     }
   },
   "engines": {
@@ -37,6 +53,7 @@
   "scripts": {
     "build": "node scripts/build.mjs",
     "test": "node --test tests/dsh-adapter.test.mjs",
+    "pack-plugin": "node scripts/pack-dsh-plugin.mjs",
     "install-dsh": "node scripts/install-dsh-desktop.mjs",
     "uninstall-dsh": "node scripts/uninstall-dsh-desktop.mjs"
   },

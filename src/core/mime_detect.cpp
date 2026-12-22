@@ -23,12 +23,43 @@ bool HasPrefix(const uint8_t* data, size_t len, const uint8_t* magic, size_t mle
     return len >= mlen && std::memcmp(data, magic, mlen) == 0;
 }
 
+size_t TrimIncompleteTrailingUtf8(const uint8_t* data, size_t sample) {
+    if (sample == 0) return 0;
+    size_t cont = 0;
+    while (cont < 3 && cont < sample && (data[sample - 1 - cont] & 0xC0) == 0x80) {
+        ++cont;
+    }
+    if (cont >= sample) return sample;
+    const size_t leadIdx = sample - 1 - cont;
+    const uint8_t lead = data[leadIdx];
+    size_t expected = 1;
+    if ((lead & 0x80) == 0x00) {
+        expected = 1;
+    } else if ((lead & 0xE0) == 0xC0) {
+        expected = 2;
+    } else if ((lead & 0xF0) == 0xE0) {
+        expected = 3;
+    } else if ((lead & 0xF8) == 0xF0) {
+        expected = 4;
+    } else {
+        return sample;
+    }
+    const size_t available = sample - leadIdx;
+    if (expected > 1 && available < expected) {
+        return leadIdx;
+    }
+    return sample;
+}
+
 bool LooksLikeText(const uint8_t* data, size_t len, bool& validUtf8) {
     if (len == 0) {
         validUtf8 = true;
         return true;
     }
     size_t sample = std::min<size_t>(len, 8192);
+    if (len > sample) {
+        sample = TrimIncompleteTrailingUtf8(data, sample);
+    }
     size_t nulCount = 0;
     size_t ctrlCount = 0;
     for (size_t i = 0; i < sample; ++i) {
@@ -169,7 +200,9 @@ MimeInfo DetectMimeFromFile(const std::filesystem::path& path) {
     if (!ifs.is_open()) {
         return {"application/octet-stream", FileKind::Binary, false, false};
     }
-    std::vector<uint8_t> buf(8192);
+    // Read 8196 bytes (> 8192) so DetectMimeFromBytes knows when a file was sampled
+    // and trims any split multi-byte UTF-8 sequence at the 8192-byte boundary.
+    std::vector<uint8_t> buf(8196);
     ifs.read(reinterpret_cast<char*>(buf.data()), static_cast<std::streamsize>(buf.size()));
     std::streamsize n = ifs.gcount();
     buf.resize(static_cast<size_t>(n > 0 ? n : 0));

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "反代一切 (RPA)",
+    "description": "将任意网页端 AI 接入 DeepSeek Harness (DSH) 的人机协同中继插件，支持双协议、智能路由、文件安全导出与模型上下文窗口配置。"
+  }
+}

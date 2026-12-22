@@ -93,7 +93,8 @@ function extractCompactMessages(options: GenerateOptions): {
   lastHumanUserText: string
   latestRole: string
   latestTurnAllToolErrors: boolean
-  latestTurnHadToolSuccess: boolean
+  latestTurnHadAnyToolError: boolean
+  latestTurnAllToolSuccess: boolean
 } {
   const payload = serializeDshOptionsToRpaRequest(options, '')
   const rawMsgs = Array.isArray(payload.messages)
@@ -150,8 +151,80 @@ function extractCompactMessages(options: GenerateOptions): {
     lastHumanUserText,
     latestRole,
     latestTurnAllToolErrors: trailingToolCount > 0 && trailingToolErrors === trailingToolCount,
-    latestTurnHadToolSuccess: trailingToolCount > 0 && trailingToolErrors < trailingToolCount,
+    latestTurnHadAnyToolError: trailingToolErrors > 0,
+    latestTurnAllToolSuccess: trailingToolCount > 0 && trailingToolErrors === 0,
   }
+}
+
+function findBalancedJsonObjectEnd(text: string, start: number): number {
+  if (start < 0 || start >= text.length || text[start] !== '{') return -1
+  let depth = 0
+  let inStr = false
+  let escaped = false
+  for (let i = start; i < text.length; i++) {
+    const c = text[i]
+    if (inStr) {
+      if (escaped) escaped = false
+      else if (c === '\\') escaped = true
+      else if (c === '"') inStr = false
+      continue
+    }
+    if (c === '"') {
+      inStr = true
+      continue
+    }
+    if (c === '/' && i + 1 < text.length && text[i + 1] === '/') {
+      while (i < text.length && text[i] !== '\n') i++
+      continue
+    }
+    if (c === '{') depth++
+    else if (c === '}') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function looksLikeControlJsonObject(objText: string): boolean {
+  const tagMatch = /"tag"\s*:\s*"([^"]+)"/.exec(objText)
+  if (!tagMatch) return false
+  const tagVal = tagMatch[1]
+  const isStructuredTag =
+    /^#?[A-Za-z0-9_.-]+\/\d+\/[A-Za-z0-9_.-]+$/.test(tagVal) ||
+    /^[A-Za-z0-9_]{3,}-\d+-[A-Za-z0-9_]{3,}$/.test(tagVal)
+  if (isStructuredTag) return true
+  return (
+    /"calls"\s*:/.test(objText) ||
+    /"done"\s*:/.test(objText) ||
+    /"ask"\s*:/.test(objText) ||
+    /"protocol"\s*:\s*"RPA\/1"/.test(objText)
+  )
+}
+
+function normalizeValidatedToolCalls(
+  calls: SmallModelToolCall[],
+  allowedNames: Set<string>,
+): { ok: true; calls: SmallModelToolCall[] } | { ok: false; badTool: string } {
+  const out: SmallModelToolCall[] = []
+  for (const c of calls) {
+    if (!allowedNames.has(c.name)) continue
+    const rawArgs = typeof c.arguments === 'string' ? c.arguments.trim() : ''
+    if (!rawArgs) {
+      out.push({ ...c, arguments: '{}' })
+      continue
+    }
+    try {
+      const parsed = JSON.parse(rawArgs)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { ok: false, badTool: c.name }
+      }
+      out.push({ ...c, arguments: rawArgs })
+    } catch {
+      return { ok: false, badTool: c.name }
+    }
+  }
+  return { ok: true, calls: out }
 }
 
 function looksActionableNaturalReply(rawText: string): boolean {
@@ -168,20 +241,115 @@ function looksActionableNaturalReply(rawText: string): boolean {
   return cues.some((re) => re.test(t))
 }
 
-function hasExplicitTagJson(rawText: string): boolean {
-  return /"tag"\s*:\s*"[^"]+"/.test(rawText)
+export function hasExplicitProtocolEnvelope(rawText: string): boolean {
+  const trimmedAll = rawText.trim()
+  // Recognize Markdown rich-text-copied escaped JSON envelopes (`\`\`\`json\` ... `\`\`\``)
+  // so rpa-smart passes them straight to C++ RestoreMarkdownCopiedJson / RestoreEscapedJsonFences in 0ms!
+  if (/^ {0,4}(?:\\`){3,}jsonc?\\?\s*(?:\r?\n|$)/im.test(trimmedAll)) {
+    if (/(?:\\?"tag\\?"|\\?"calls\\?"|\\?"done\\?"|\\?"ask\\?")/.test(trimmedAll)) {
+      return true
+    }
+  }
+  const lines = rawText.split(/\r?\n/)
+  let inFence = false
+  let fenceChar = ''
+  let fenceCount = 0
+  let fenceIndent = 0
+  let fenceLang = ''
+  let fenceBodyLines: string[] = []
+  const outsideLines: string[] = []
+  const anchorRe =
+    /^\s*(?:>\s*)*(?:[-*]\s+)?(?:\*\*)?(?:编号|记录号|参考号|轮次编号|记号|标识|ref|reference|tag|turn[\s_-]?ref|record)(?:\*\*)?\s*[:：]\s*(?:\*\*)?`?#?(?:[A-Za-z0-9_.-]+\/\d+\/[A-Za-z0-9_.-]+|[A-Za-z0-9_]{3,}-\d+-[A-Za-z0-9_]{3,})`?/i
+
+  for (const line of lines) {
+    if (inFence) {
+      const closeMaxIndent = Math.max(3, fenceIndent + 1)
+      const mClose = new RegExp(`^ {0,${closeMaxIndent}}${fenceChar}{${fenceCount},}\\s*$`)
+      if (mClose.test(line)) {
+        if (fenceLang === '' || fenceLang === 'json' || fenceLang === 'jsonc') {
+          const body = fenceBodyLines.join('\n').trim()
+          if (body.startsWith('{')) {
+            const end = findBalancedJsonObjectEnd(body, 0)
+            const objText = end > 0 ? body.slice(0, end + 1) : body
+            if (looksLikeControlJsonObject(objText)) return true
+          }
+        }
+        inFence = false
+        fenceBodyLines = []
+      } else {
+        fenceBodyLines.push(line)
+      }
+      continue
+    }
+
+    const mOpen = /^( {0,4})(`{3,}|~{3,})(.*)$/.exec(line)
+    if (mOpen && !(mOpen[2][0] === '`' && mOpen[3].includes('`'))) {
+      inFence = true
+      fenceIndent = mOpen[1].length
+      fenceChar = mOpen[2][0]
+      fenceCount = mOpen[2].length
+      fenceLang = mOpen[3].trim().toLowerCase().split(/\s+/)[0] || ''
+      fenceBodyLines = []
+      continue
+    }
+
+    if (anchorRe.test(line.trim())) return true
+    outsideLines.push(line)
+  }
+
+  // Also detect unfenced top-level JSON control objects outside code blocks (e.g. HTML selection copy)
+  const outsideText = outsideLines.join('\n')
+  let idx = 0
+  while (idx < outsideText.length) {
+    const brace = outsideText.indexOf('{', idx)
+    if (brace < 0) break
+    const end = findBalancedJsonObjectEnd(outsideText, brace)
+    if (end > brace) {
+      if (looksLikeControlJsonObject(outsideText.slice(brace, end + 1))) return true
+      idx = end + 1
+    } else {
+      idx = brace + 1
+    }
+  }
+  return false
 }
 
-function extractFirstJsonBlock(raw: string): string | null {
-  const fence = /```(?:json|jsonc)?\s*\r?\n([\s\S]*?)```/i.exec(raw)
-  if (fence && fence[1]) {
-    const inner = fence[1].trim()
-    if (inner.startsWith('{')) return inner
+export function extractFirstJsonBlock(raw: string): string | null {
+  // Scan fenced JSON blocks using JSON-string-aware balanced brace matching so nested ``` inside strings never truncate!
+  let pos = 0
+  while (pos < raw.length) {
+    const nl = raw.indexOf('\n', pos)
+    const lineEnd = nl < 0 ? raw.length : nl
+    const line = raw.slice(pos, lineEnd).replace(/\r$/, '')
+    const nextPos = nl < 0 ? raw.length : nl + 1
+    const mOpen = /^( {0,4})(`{3,}|~{3,})(.*)$/.exec(line)
+    if (mOpen && !(mOpen[2][0] === '`' && mOpen[3].includes('`'))) {
+      const lang = mOpen[3].trim().toLowerCase().split(/\s+/)[0] || ''
+      if (lang === '' || lang === 'json' || lang === 'jsonc') {
+        let bracePos = nextPos
+        while (bracePos < raw.length && /\s/.test(raw[bracePos])) bracePos++
+        if (bracePos < raw.length && raw[bracePos] === '{') {
+          const end = findBalancedJsonObjectEnd(raw, bracePos)
+          if (end > bracePos) {
+            return raw.slice(bracePos, end + 1).trim()
+          }
+        }
+      }
+    }
+    if (nl < 0) break
+    pos = nextPos
   }
+
   const firstBrace = raw.indexOf('{')
-  const lastBrace = raw.lastIndexOf('}')
-  if (firstBrace >= 0 && lastBrace > firstBrace) {
-    return raw.slice(firstBrace, lastBrace + 1).trim()
+  if (firstBrace >= 0) {
+    const balancedEnd = findBalancedJsonObjectEnd(raw, firstBrace)
+    if (balancedEnd > firstBrace) {
+      return raw.slice(firstBrace, balancedEnd + 1).trim()
+    }
+    const lastBrace = raw.lastIndexOf('}')
+    if (lastBrace > firstBrace) {
+      return raw.slice(firstBrace, lastBrace + 1).trim()
+    }
   }
   return null
 }
@@ -413,10 +581,11 @@ export class SmartRouter {
       sess.phase = 'IDLE'
       sess.updatedAt = nowIso()
     } else {
-      // Continuing tool-result turn: update consecutive error counter
-      if (extracted.latestTurnAllToolErrors) {
+      // Continuing tool-result turn: any failing tool in a parallel batch increments consecutiveErrors;
+      // reset to 0 only when ALL trailing tool calls succeeded.
+      if (extracted.latestTurnHadAnyToolError) {
         sess.consecutiveErrors += 1
-      } else if (extracted.latestTurnHadToolSuccess) {
+      } else if (extracted.latestTurnAllToolSuccess) {
         sess.consecutiveErrors = 0
       }
     }
@@ -453,12 +622,13 @@ export class SmartRouter {
           }
           return
         }
-        // Otherwise: small model finished recon (READY_FOR_BRAIN) or user escalated -> fall through to Web Brain!
+        // Otherwise: small model finished recon (READY_FOR_BRAIN) or failed/escalated -> preserve exact reason!
         if (!sess.escalationReason) {
           sess.escalationReason =
-            sess.reconSteps > 0
+            reconResult.reason ||
+            (sess.reconSteps > 0
               ? `已完成 ${sess.reconSteps} 步只读侦察，请交网页端大模型决策`
-              : '无需额外侦察，直接交网页端大模型决策'
+              : '无需额外侦察，直接交网页端大模型决策')
         }
       }
     }
@@ -500,7 +670,7 @@ export class SmartRouter {
         }
         if (
           execResult.kind === 'plan-verified' &&
-          !extracted.latestTurnAllToolErrors &&
+          !extracted.latestTurnHadAnyToolError &&
           execResult.summary.length > 0
         ) {
           // Verified mechanical execution completion of Web Brain's plan!
@@ -559,11 +729,16 @@ export class SmartRouter {
       if (turnId) void this.rpaClient.cancelTurn(turnId, 'Aborted by DSH host signal')
     }
     options.signal?.addEventListener('abort', onAbort, { once: true })
+    if (options.signal?.aborted) {
+      await this.rpaClient.cancelTurn(turnId, 'Aborted by DSH host signal')
+    }
 
     try {
       while (true) {
         if (options.signal?.aborted) {
+          await this.rpaClient.cancelTurn(turnId, 'Aborted by DSH host signal')
           sess.phase = 'IDLE'
+          if (!sess.webBrainConsulted) sess.lastUserMsgKey = ''
           sess.updatedAt = nowIso()
           yield {
             type: 'finish',
@@ -580,9 +755,8 @@ export class SmartRouter {
           polled.status === 'DESYNCED'
         ) {
           const { chunks, isFinalStop } = rpaTurnToDshChunks(polled)
-          for (const chunk of chunks) {
-            yield chunk
-          }
+          // Commit markDispatched and session transitions BEFORE yielding chunks so consumers that
+          // `break` on `finish` never skip state updates!
           if (polled.status === 'READY') {
             await this.rpaClient.markDispatched(turnId, isFinalStop)
             sess.webBrainConsulted = true
@@ -593,18 +767,31 @@ export class SmartRouter {
               sess.phase = 'IDLE'
               sess.lastNote = '网页端大模型已完成回复'
             } else {
+              // Ensure turns committed via artifact rescan still activate Phase 3 mechanical execution.
+              sess.hasWebBrainDirective = true
+              if (!sess.activeWebDirective && polled.raw_response) {
+                sess.activeWebDirective = String(polled.raw_response).slice(0, 16000)
+              }
               sess.phase = cfg.enableMechanicalExec ? 'EXEC_FOLLOWING_PLAN' : 'IDLE'
               sess.lastNote = '已向 DSH 派发网页端大模型操作指令'
             }
           } else {
             sess.phase = 'IDLE'
+            if (!sess.webBrainConsulted) {
+              // Allow retrying the exact same prompt cleanly with fresh recon budgets after cancellation/failure.
+              sess.lastUserMsgKey = ''
+            }
           }
           sess.updatedAt = nowIso()
+          for (const chunk of chunks) {
+            yield chunk
+          }
           return
         }
       }
     } catch (err) {
       sess.phase = 'IDLE'
+      if (!sess.webBrainConsulted) sess.lastUserMsgKey = ''
       sess.updatedAt = nowIso()
       const msg = err instanceof Error ? err.message : String(err)
       yield {
@@ -615,6 +802,7 @@ export class SmartRouter {
       }
     } finally {
       options.signal?.removeEventListener('abort', onAbort)
+      if (turnId) this.turnIdToHostSession.delete(turnId)
     }
   }
 
@@ -687,11 +875,28 @@ export class SmartRouter {
     const canTranslate = backend.ready && cfg.enableProtocolTranslation && expectedTag.length > 0 && turnTools.length > 0
 
     // Path A: Natural-language Web Brain reply that contains concrete code / editing / command instructions
-    if (canTranslate && !hasExplicitTagJson(rawText) && looksActionableNaturalReply(rawText)) {
+    if (canTranslate && !hasExplicitProtocolEnvelope(rawText) && looksActionableNaturalReply(rawText)) {
       sess.phase = 'TRANSLATING_REPLY'
+      sess.forceEscalateToWeb = false
       sess.lastNote = '小模型正在将网页大模型方案无损转译为可执行指令…'
       sess.updatedAt = nowIso()
-      const translated = await this.translateWebReplyToEnvelope(cfg, rawText, expectedTag, turnNumber, turnTools)
+      const translated = await this.translateWebReplyToEnvelope(cfg, sess, rawText, expectedTag, turnNumber, turnTools)
+      if (sess.forceEscalateToWeb || sess.activeTurnId !== turnId || sess.phase !== 'TRANSLATING_REPLY') {
+        if (sess.phase === 'TRANSLATING_REPLY') {
+          sess.phase = 'WAITING_WEB_BRAIN'
+          sess.updatedAt = nowIso()
+        }
+        return {
+          status: 409,
+          contentType: 'application/json; charset=utf-8',
+          body: JSON.stringify({
+            ok: false,
+            error_code: 'TRANSLATION_ABORTED',
+            error_message: 'Small-model translation was interrupted; please submit directly.',
+          }),
+          smartTranslated: false,
+        }
+      }
       if (translated) {
         // Only commit translated JSON if it actually contains actionable `calls`;
         // if it is purely a final answer (`done`), preserve the Web Large Model's original prose verbatim!
@@ -711,10 +916,64 @@ export class SmartRouter {
             recordAcceptedDirective(cppResp.body, rawText)
             return this.attachSmartTranslatedFlag(cppResp, true)
           }
+          let cppErrCode = ''
+          let cppErrMsg = ''
+          let cppTurnStatus = ''
+          try {
+            const parsedCpp = JSON.parse(cppResp.body) as {
+              error_code?: string
+              error_message?: string
+              turn?: { status?: string }
+            }
+            cppErrCode = parsedCpp.error_code || ''
+            cppErrMsg = parsedCpp.error_message || ''
+            cppTurnStatus = parsedCpp.turn?.status || ''
+          } catch {
+            // ignore
+          }
+          // NEVER overwrite WAITING_ARTIFACTS with plain natural-language `final`!
+          if (cppErrCode === 'MISSING_ARTIFACTS' || cppTurnStatus === 'WAITING_ARTIFACTS') {
+            sess.phase = 'WAITING_WEB_BRAIN'
+            sess.updatedAt = nowIso()
+            return this.attachSmartTranslatedFlag(cppResp, true)
+          }
+          // If small model had a repairable schema/tool error, run one diagnostic repair retry
+          // instead of silently committing actionable rawText as a finished `final` stop!
+          const canRetry =
+            cppErrCode === 'INVALID_JSON' ||
+            cppErrCode === 'INVALID_TOOL_ARGUMENTS' ||
+            cppErrCode === 'UNKNOWN_TOOL' ||
+            cppErrCode === 'MISSING_REQUIRED_PARAM' ||
+            cppErrCode === 'EMPTY_TOOL_CALLS'
+          if (canRetry) {
+            const retried = await this.translateWebReplyToEnvelope(
+              cfg,
+              sess,
+              rawText,
+              expectedTag,
+              turnNumber,
+              turnTools,
+              `Previous translated JSON failed C++ validation (${cppErrCode}: ${cppErrMsg}). Fix parameter names/types strictly against the tool catalog.`,
+            )
+            if (retried && !sess.forceEscalateToWeb && sess.activeTurnId === turnId && sess.phase === 'TRANSLATING_REPLY') {
+              const retryResp = await this.rpaClient.rawRequest('POST', apiPath, JSON.stringify({ raw_text: retried }))
+              if (retryResp.status >= 200 && retryResp.status < 300) {
+                recordAcceptedDirective(retryResp.body, rawText)
+                return this.attachSmartTranslatedFlag(retryResp, true)
+              }
+              sess.phase = 'WAITING_WEB_BRAIN'
+              sess.updatedAt = nowIso()
+              return this.attachSmartTranslatedFlag(retryResp, false)
+            }
+          }
+          sess.phase = 'WAITING_WEB_BRAIN'
+          sess.updatedAt = nowIso()
+          return this.attachSmartTranslatedFlag(cppResp, false)
         }
       }
-      // Lossless fallback: submit original rawText to C++ verbatim
+      // Lossless fallback ONLY when translated response had no actionable calls (pure prose/final answer) or model unavailable
       sess.phase = 'WAITING_WEB_BRAIN'
+      sess.updatedAt = nowIso()
       const origResp = await this.rpaClient.rawRequest('POST', apiPath, JSON.stringify({ raw_text: rawText }))
       recordAcceptedDirective(origResp.body, rawText)
       return origResp
@@ -748,25 +1007,29 @@ export class SmartRouter {
 
       if (repairableByTranslator) {
         sess.phase = 'TRANSLATING_REPLY'
+        sess.forceEscalateToWeb = false
         sess.lastNote = `小模型正在修复网页端格式异常（${errCode}）…`
         sess.updatedAt = nowIso()
         const translated = await this.translateWebReplyToEnvelope(
           cfg,
+          sess,
           rawText,
           expectedTag,
           turnNumber,
           turnTools,
           `Previous C++ validation failed (${errCode}: ${errMsg}). Fix syntax/tool-mapping faithfully without inventing values.`,
         )
-        if (translated) {
+        if (translated && !sess.forceEscalateToWeb && sess.activeTurnId === turnId && sess.phase === 'TRANSLATING_REPLY') {
           const retryResp = await this.rpaClient.rawRequest('POST', apiPath, JSON.stringify({ raw_text: translated }))
           if (retryResp.status >= 200 && retryResp.status < 300) {
             recordAcceptedDirective(retryResp.body, rawText)
             return this.attachSmartTranslatedFlag(retryResp, true)
           }
         }
-        sess.phase = 'WAITING_WEB_BRAIN'
-        sess.updatedAt = nowIso()
+        if (sess.phase === 'TRANSLATING_REPLY') {
+          sess.phase = 'WAITING_WEB_BRAIN'
+          sess.updatedAt = nowIso()
+        }
       }
     }
 
@@ -839,11 +1102,14 @@ export class SmartRouter {
         return { kind: 'escalate', reason: `小模型侦察不可用（${resp.errorCode || 'ERROR'}），已转交网页端大模型` }
       }
 
-      const safeCalls = resp.toolCalls.filter((c) => readOnlyNames.has(c.name))
-      if (safeCalls.length > 0) {
+      const normalized = normalizeValidatedToolCalls(resp.toolCalls, readOnlyNames)
+      if (!normalized.ok) {
+        return { kind: 'escalate', reason: `小模型只读侦察参数 JSON 畸形（${normalized.badTool}），已转交网页端大模型` }
+      }
+      if (normalized.calls.length > 0) {
         return {
           kind: 'tool-calls',
-          calls: safeCalls,
+          calls: normalized.calls,
           inputTokens: resp.inputTokens,
           outputTokens: resp.outputTokens,
         }
@@ -916,11 +1182,14 @@ export class SmartRouter {
         return { kind: 'escalate', reason: `小模型执行异常（${resp.errorCode || 'ERROR'}），已转交网页端大模型` }
       }
 
-      const validCalls = resp.toolCalls.filter((c) => allowedNames.has(c.name))
-      if (validCalls.length > 0) {
+      const normalized = normalizeValidatedToolCalls(resp.toolCalls, allowedNames)
+      if (!normalized.ok) {
+        return { kind: 'escalate', reason: `小模型执行参数 JSON 畸形（${normalized.badTool}），已转交网页端大模型` }
+      }
+      if (normalized.calls.length > 0) {
         return {
           kind: 'tool-calls',
-          calls: validCalls,
+          calls: normalized.calls,
           inputTokens: resp.inputTokens,
           outputTokens: resp.outputTokens,
         }
@@ -950,6 +1219,7 @@ export class SmartRouter {
 
   private async translateWebReplyToEnvelope(
     cfg: SmartRouteConfig,
+    sess: SmartSessionInternal,
     rawWebReply: string,
     expectedTag: string,
     turnNumber: number,
@@ -975,18 +1245,28 @@ export class SmartRouter {
       extraDiagnostic ? `\nDiagnostic context:\n${extraDiagnostic}` : '',
     ].join('\n')
 
-    const resp = await this.smallModel.call(cfg, {
-      system: systemPrompt,
-      messages: [{ role: 'user', content: rawWebReply }],
-      maxTokens: Math.max(4096, Math.min(16384, Math.ceil(rawWebReply.length * 1.4))),
-      temperature: 0,
-      timeoutMs: 45000,
-    })
+    const localCtrl = new AbortController()
+    sess.activeSmallCtrl = localCtrl
+    try {
+      const resp = await this.smallModel.call(cfg, {
+        system: systemPrompt,
+        messages: [{ role: 'user', content: rawWebReply }],
+        // Keep maxTokens <= 8192 for broad compatibility (including deepseek-chat hard 8192 ceiling).
+        maxTokens: Math.max(2048, Math.min(8192, Math.ceil(rawWebReply.length * 0.65) + 512)),
+        temperature: 0,
+        timeoutMs: 45000,
+        signal: localCtrl.signal,
+      })
 
-    if (!resp.ok || !resp.text.trim()) return null
-    const jsonInner = extractFirstJsonBlock(resp.text)
-    if (!jsonInner) return null
-    return '```json\n' + jsonInner + '\n```'
+      if (!resp.ok || !resp.text.trim()) return null
+      const jsonInner = extractFirstJsonBlock(resp.text)
+      if (!jsonInner) return null
+      return '```json\n' + jsonInner + '\n```'
+    } finally {
+      if (sess.activeSmallCtrl === localCtrl) {
+        sess.activeSmallCtrl = null
+      }
+    }
   }
 
   private async compressVerboseToolLogsInPayload(

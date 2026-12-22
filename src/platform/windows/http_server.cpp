@@ -77,9 +77,38 @@ std::string StatusReason(int code) {
         case 404: return "Not Found";
         case 405: return "Method Not Allowed";
         case 409: return "Conflict";
+        case 411: return "Length Required";
         case 413: return "Payload Too Large";
+        case 422: return "Unprocessable Content";
+        case 501: return "Not Implemented";
+        case 503: return "Service Unavailable";
         default: return "Internal Server Error";
     }
+}
+
+bool SendAll(SOCKET s, const char* data, size_t len) {
+    size_t sent = 0;
+    while (sent < len) {
+        const size_t chunk = std::min<size_t>(len - sent, 65536);
+        int n = ::send(s, data + sent, static_cast<int>(chunk), 0);
+        if (n <= 0) return false;
+        sent += static_cast<size_t>(n);
+    }
+    return true;
+}
+
+bool ParseStrictContentLength(const std::string& rawVal, size_t& outLen) {
+    std::string v = Trim(rawVal);
+    if (v.empty()) return false;
+    for (unsigned char c : v) {
+        if (!std::isdigit(c)) return false;
+    }
+    char* endp = nullptr;
+    errno = 0;
+    unsigned long long parsed = std::strtoull(v.c_str(), &endp, 10);
+    if (errno != 0 || !endp || *endp != '\0') return false;
+    outLen = static_cast<size_t>(parsed);
+    return true;
 }
 
 std::string StaticMimeType(const std::filesystem::path& p) {
@@ -133,6 +162,10 @@ bool LoopbackHttpServer::start(uint16_t preferredPort,
         return false;
     }
 
+    // Prevent another local process from hijacking our loopback port via SO_REUSEADDR.
+    BOOL exclOpt = TRUE;
+    ::setsockopt(s, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, reinterpret_cast<const char*>(&exclOpt), sizeof(exclOpt));
+
     // Bind strictly to 127.0.0.1 — NEVER 0.0.0.0!
     auto tryBind = [&](uint16_t p) -> bool {
         sockaddr_in addr{};
@@ -165,7 +198,7 @@ bool LoopbackHttpServer::start(uint16_t preferredPort,
     ::getsockname(s, reinterpret_cast<sockaddr*>(&bound), &blen);
     port_.store(::ntohs(bound.sin_port));
 
-    listenSock_ = static_cast<uintptr_t>(s);
+    listenSock_.store(static_cast<uintptr_t>(s));
     authToken_ = authToken;
     staticUiRoot_ = staticUiRoot;
     apiHandler_ = std::move(apiHandler);
@@ -177,14 +210,22 @@ bool LoopbackHttpServer::start(uint16_t preferredPort,
 
 void LoopbackHttpServer::stop() {
     bool wasRunning = running_.exchange(false);
-    SOCKET s = static_cast<SOCKET>(listenSock_);
-    listenSock_ = static_cast<uintptr_t>(INVALID_SOCKET);
+    SOCKET s = static_cast<SOCKET>(listenSock_.exchange(static_cast<uintptr_t>(INVALID_SOCKET)));
     if (s != INVALID_SOCKET) {
         ::shutdown(s, SD_BOTH);
         ::closesocket(s);
     }
     if (acceptThread_.joinable()) {
         acceptThread_.join();
+    }
+    // Interrupt all in-flight client sockets and wait until every client handler thread exits
+    // before WSACleanup() or destroying server/router/engine state (eliminates detached-thread UAF).
+    {
+        std::unique_lock<std::mutex> lk(clientsMu_);
+        for (uintptr_t cs : activeClientSocks_) {
+            ::shutdown(static_cast<SOCKET>(cs), SD_BOTH);
+        }
+        clientsCv_.wait(lk, [&]() { return activeClientThreads_ == 0; });
     }
     if (wasRunning && wsaInitialized_) {
         ::WSACleanup();
@@ -194,7 +235,7 @@ void LoopbackHttpServer::stop() {
 
 void LoopbackHttpServer::acceptLoop() {
     while (running_.load()) {
-        SOCKET ls = static_cast<SOCKET>(listenSock_);
+        SOCKET ls = static_cast<SOCKET>(listenSock_.load());
         if (ls == INVALID_SOCKET) break;
         sockaddr_in peer{};
         int plen = sizeof(peer);
@@ -208,7 +249,17 @@ void LoopbackHttpServer::acceptLoop() {
             ::closesocket(client);
             continue;
         }
-        std::thread([this, c = static_cast<uintptr_t>(client)]() {
+        const uintptr_t clientVal = static_cast<uintptr_t>(client);
+        {
+            std::lock_guard<std::mutex> lk(clientsMu_);
+            if (!running_.load()) {
+                ::closesocket(client);
+                break;
+            }
+            activeClientSocks_.insert(clientVal);
+            ++activeClientThreads_;
+        }
+        std::thread([this, c = clientVal]() {
             handleClient(c);
         }).detach();
     }
@@ -261,24 +312,39 @@ HttpResponse LoopbackHttpServer::serveStaticFile(const std::string& urlPath) con
     if (staticUiRoot_.empty()) {
         return JsonError(404, "NO_UI_ROOT", "UI directory not configured");
     }
-    std::string rel = (urlPath == "/" || urlPath.empty()) ? "index.html" : urlPath;
+    std::string decoded = UrlDecode(urlPath, false);
+    if (decoded.find('\0') != std::string::npos) {
+        return JsonError(403, "PATH_TRAVERSAL", "Invalid NUL byte in static file path");
+    }
+    std::string rel = (decoded == "/" || decoded.empty()) ? "index.html" : decoded;
     if (!rel.empty() && rel.front() == '/') rel.erase(0, 1);
-    if (rel.find("..") != std::string::npos || rel.find('\\') != std::string::npos || rel.find(':') != std::string::npos) {
+    // Reject UNC/rooted paths (`///attacker/share`), backslashes, drive letters, and traversal BEFORE touching filesystem!
+    if (rel.empty() || rel.front() == '/' || rel.find("..") != std::string::npos
+        || rel.find('\\') != std::string::npos || rel.find(':') != std::string::npos) {
         return JsonError(403, "PATH_TRAVERSAL", "Invalid static file path");
     }
+    std::filesystem::path relFs = std::filesystem::u8path(rel);
+    if (!relFs.is_relative() || relFs.has_root_name() || relFs.has_root_directory()) {
+        return JsonError(403, "PATH_TRAVERSAL", "Rooted static file path forbidden");
+    }
 
-    std::error_code ec;
-    auto canonRoot = std::filesystem::weakly_canonical(staticUiRoot_, ec);
-    auto target = std::filesystem::weakly_canonical(canonRoot / std::filesystem::u8path(rel), ec);
+    std::error_code rootEc;
+    auto canonRoot = std::filesystem::weakly_canonical(staticUiRoot_, rootEc);
+    if (rootEc) {
+        return JsonError(500, "INVALID_UI_ROOT", "Failed resolving static UI root");
+    }
+    std::error_code targetEc;
+    auto target = std::filesystem::weakly_canonical(canonRoot / relFs, targetEc);
     auto rootStr = canonRoot.generic_u8string();
     auto targetStr = target.generic_u8string();
     while (rootStr.size() > 1 && rootStr.back() == '/') rootStr.pop_back();
-    bool insideRoot = !ec && targetStr.size() > rootStr.size()
+    bool insideRoot = !targetEc && targetStr.size() > rootStr.size()
                       && targetStr.compare(0, rootStr.size(), rootStr) == 0
                       && (rootStr.back() == '/' || targetStr[rootStr.size()] == '/');
     if (!insideRoot) {
         return JsonError(403, "PATH_ESCAPE", "Static path escapes UI root");
     }
+    std::error_code ec;
     if (!std::filesystem::exists(target, ec) || !std::filesystem::is_regular_file(target, ec)) {
         return JsonError(404, "NOT_FOUND", "Static resource not found");
     }
@@ -297,14 +363,40 @@ HttpResponse LoopbackHttpServer::serveStaticFile(const std::string& urlPath) con
 }
 
 void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
+    struct ClientCleanupGuard {
+        LoopbackHttpServer* self;
+        uintptr_t sockVal;
+        ~ClientCleanupGuard() {
+            {
+                std::lock_guard<std::mutex> lk(self->clientsMu_);
+                self->activeClientSocks_.erase(sockVal);
+                if (self->activeClientThreads_ > 0) --self->activeClientThreads_;
+            }
+            ::closesocket(static_cast<SOCKET>(sockVal));
+            self->clientsCv_.notify_all();
+        }
+    } cleanupGuard{this, sockVal};
+
     SOCKET client = static_cast<SOCKET>(sockVal);
-    DWORD rcvTimeout = 30000;
-    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&rcvTimeout), sizeof(rcvTimeout));
+    DWORD ioTimeout = 30000;
+    ::setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, reinterpret_cast<const char*>(&ioTimeout), sizeof(ioTimeout));
+    ::setsockopt(client, SOL_SOCKET, SO_SNDTIMEO, reinterpret_cast<const char*>(&ioTimeout), sizeof(ioTimeout));
+
+    auto sendErrorAndClose = [&](const HttpResponse& resp) {
+        std::ostringstream oss;
+        oss << "HTTP/1.1 " << resp.statusCode << " " << StatusReason(resp.statusCode)
+            << "\r\nContent-Type: " << resp.contentType
+            << "\r\nContent-Length: " << resp.body.size()
+            << "\r\nConnection: close\r\n\r\n" << resp.body;
+        std::string wire = oss.str();
+        SendAll(client, wire.data(), wire.size());
+    };
 
     std::string raw;
     char buf[8192];
     size_t hdrEnd = std::string::npos;
     size_t contentLength = 0;
+    bool hasContentLength = false;
     static constexpr size_t kMaxRequestBytes = 32 * 1024 * 1024;  // 32 MB cap
 
     while (true) {
@@ -312,13 +404,7 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
         if (n <= 0) break;
         raw.append(buf, static_cast<size_t>(n));
         if (raw.size() > kMaxRequestBytes) {
-            auto resp = JsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 32 MB limit");
-            std::ostringstream oss;
-            oss << "HTTP/1.1 413 Payload Too Large\r\nContent-Type: " << resp.contentType
-                << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n\r\n" << resp.body;
-            std::string wire = oss.str();
-            ::send(client, wire.data(), static_cast<int>(wire.size()), 0);
-            ::closesocket(client);
+            sendErrorAndClose(JsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 32 MB limit"));
             return;
         }
         if (hdrEnd == std::string::npos) {
@@ -329,22 +415,33 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
                 std::string line;
                 std::getline(iss, line);  // request line
                 while (std::getline(iss, line)) {
+                    if (!line.empty() && line.back() == '\r') line.pop_back();
                     auto colon = line.find(':');
                     if (colon != std::string::npos) {
                         std::string k = LowerAscii(Trim(line.substr(0, colon)));
+                        std::string v = Trim(line.substr(colon + 1));
+                        if (k == "transfer-encoding") {
+                            sendErrorAndClose(JsonError(501, "UNSUPPORTED_TRANSFER_ENCODING",
+                                                        "Transfer-Encoding is not supported; send explicit Content-Length"));
+                            return;
+                        }
                         if (k == "content-length") {
-                            contentLength = static_cast<size_t>(std::strtoull(Trim(line.substr(colon + 1)).c_str(), nullptr, 10));
+                            size_t parsedLen = 0;
+                            if (!ParseStrictContentLength(v, parsedLen)) {
+                                sendErrorAndClose(JsonError(400, "INVALID_CONTENT_LENGTH", "Malformed Content-Length header"));
+                                return;
+                            }
+                            if (hasContentLength && parsedLen != contentLength) {
+                                sendErrorAndClose(JsonError(400, "CONFLICTING_CONTENT_LENGTH", "Conflicting duplicate Content-Length headers"));
+                                return;
+                            }
+                            hasContentLength = true;
+                            contentLength = parsedLen;
                         }
                     }
                 }
                 if (contentLength > kMaxRequestBytes || hdrEnd + 4 + contentLength > kMaxRequestBytes) {
-                    auto resp = JsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 32 MB limit");
-                    std::ostringstream oss;
-                    oss << "HTTP/1.1 413 Payload Too Large\r\nContent-Type: " << resp.contentType
-                        << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n\r\n" << resp.body;
-                    std::string wire = oss.str();
-                    ::send(client, wire.data(), static_cast<int>(wire.size()), 0);
-                    ::closesocket(client);
+                    sendErrorAndClose(JsonError(413, "PAYLOAD_TOO_LARGE", "Request body exceeds 32 MB limit"));
                     return;
                 }
             }
@@ -355,17 +452,10 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
     }
 
     if (hdrEnd == std::string::npos) {
-        ::closesocket(client);
         return;
     }
     if (raw.size() < hdrEnd + 4 + contentLength) {
-        auto resp = JsonError(400, "TRUNCATED_BODY", "Request body truncated before Content-Length bytes received");
-        std::ostringstream oss;
-        oss << "HTTP/1.1 400 Bad Request\r\nContent-Type: " << resp.contentType
-            << "\r\nContent-Length: " << resp.body.size() << "\r\nConnection: close\r\n\r\n" << resp.body;
-        std::string wire = oss.str();
-        ::send(client, wire.data(), static_cast<int>(wire.size()), 0);
-        ::closesocket(client);
+        sendErrorAndClose(JsonError(400, "TRUNCATED_BODY", "Request body truncated before Content-Length bytes received"));
         return;
     }
 
@@ -381,9 +471,10 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
     }
     auto qpos = req.rawTarget.find('?');
     if (qpos == std::string::npos) {
-        req.path = UrlDecode(req.rawTarget, false);
+        // Keep raw percent-encoded path segments intact so ApiRouter splits '/' BEFORE decoding each segment!
+        req.path = req.rawTarget;
     } else {
-        req.path = UrlDecode(req.rawTarget.substr(0, qpos), false);
+        req.path = req.rawTarget.substr(0, qpos);
         std::string qs = req.rawTarget.substr(qpos + 1);
         size_t pos = 0;
         while (pos < qs.size()) {
@@ -450,14 +541,9 @@ void LoopbackHttpServer::handleClient(uintptr_t sockVal) {
     oss << "Connection: close\r\n\r\n";
 
     std::string headerBytes = oss.str();
-    ::send(client, headerBytes.data(), static_cast<int>(headerBytes.size()), 0);
-    size_t sent = 0;
-    while (sent < resp.body.size()) {
-        int n = ::send(client, resp.body.data() + sent, static_cast<int>(resp.body.size() - sent), 0);
-        if (n <= 0) break;
-        sent += static_cast<size_t>(n);
+    if (SendAll(client, headerBytes.data(), headerBytes.size())) {
+        SendAll(client, resp.body.data(), resp.body.size());
     }
-    ::closesocket(client);
 }
 
 }  // namespace rpa::win

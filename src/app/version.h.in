@@ -1,11 +1,11 @@
 #pragma once
 
 namespace rpa {
-inline constexpr const char* kAppName = "ReverseProxyAll";
+inline constexpr const char* kAppName = "RPA";
 inline constexpr const char* kAppDisplayNameZh = "\xE5\x8F\x8D\xE4\xBB\xA3\xE4\xB8\x80\xE5\x88\x87";
 inline constexpr const char* kAppVersion = "@PROJECT_VERSION@";
-inline constexpr int kAppVersionMajor = @PROJECT_VERSION_MAJOR@;
-inline constexpr int kAppVersionMinor = @PROJECT_VERSION_MINOR@;
-inline constexpr int kAppVersionPatch = @PROJECT_VERSION_PATCH@;
+inline constexpr int kAppVersionMajor = @RPA_VER_MAJOR@;
+inline constexpr int kAppVersionMinor = @RPA_VER_MINOR@;
+inline constexpr int kAppVersionPatch = @RPA_VER_PATCH@;
 inline constexpr const char* kProtocolVersion = "RPA/1";
 }  // namespace rpa

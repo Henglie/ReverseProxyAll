@@ -33,6 +33,7 @@ export interface RpaModelEntry {
   name: string
   description?: string
   context_window?: number
+  max_output_tokens?: number
   input_modalities?: ('text' | 'image')[]
 }
 
@@ -42,9 +43,12 @@ export interface RpaTurnPayload {
   turn_number: number
   request_nonce: string
   status: string
+  sync_mode?: 'delta' | 'full' | 'checkpoint'
+  protocol_format?: 'md' | 'json'
   error_code?: string
   error_message?: string
   prompt_text?: string
+  raw_response?: string
   parsed_response?: {
     type?: 'tool_calls' | 'final' | 'question' | 'error'
     message?: string
@@ -233,6 +237,8 @@ export class RpaLocalClient {
     if (this.nativeBridge) {
       let rawJson: string
       const pollPromise = this.nativeBridge.pollTurnAsync(turnId, clamped)
+      // Prevent unhandled rejection if abortPromise wins the race before pollPromise settles.
+      pollPromise.catch(() => {})
       if (signal) {
         let onAbort: (() => void) | undefined
         const abortPromise = new Promise<never>((_resolve, reject) => {

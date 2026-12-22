@@ -65,6 +65,10 @@ bool ValidateZipEntryPath(const std::string& rawName, std::string& normOut, std:
             reason = "control character in entry path";
             return false;
         }
+        if (c == '<' || c == '>' || c == '"' || c == '|' || c == '?' || c == '*') {
+            reason = "illegal filename character in entry path: " + rawName;
+            return false;
+        }
     }
     // Reject absolute POSIX/UNC/Windows drive paths.
     if (rawName[0] == '/' || rawName[0] == '\\') {
@@ -98,17 +102,24 @@ bool ValidateZipEntryPath(const std::string& rawName, std::string& normOut, std:
             reason = "path traversal segment forbidden: " + rawName;
             return false;
         }
-        // Windows reserved device names check.
+        if (!seg.empty() && (seg.back() == '.' || seg.back() == ' ')) {
+            reason = "trailing dot or space forbidden in ZIP entry path: " + rawName;
+            return false;
+        }
+        // Windows reserved device names check (strip trailing spaces before dot).
         std::string up = seg;
         std::transform(up.begin(), up.end(), up.begin(), [](unsigned char c) {
             return static_cast<char>(std::toupper(c));
         });
         auto dot = up.find('.');
         std::string stem = (dot == std::string::npos) ? up : up.substr(0, dot);
+        while (!stem.empty() && (stem.back() == ' ' || stem.back() == '\t')) {
+            stem.pop_back();
+        }
         static const std::set<std::string> kReserved = {
-            "CON", "PRN", "AUX", "NUL",
-            "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-            "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
+            "CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$",
+            "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
+            "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9"
         };
         if (kReserved.count(stem) > 0) {
             reason = "Windows reserved filename forbidden: " + rawName;
@@ -632,6 +643,10 @@ bool WriteZipStoreBytes(std::vector<uint8_t>& outBytes,
                         const std::vector<ZipEntryInput>& entries,
                         std::string* err) {
     outBytes.clear();
+    if (entries.size() > 0xFFFFu) {
+        if (err) *err = "too many entries for ZIP32 archive";
+        return false;
+    }
     struct CdRecord {
         std::string name;
         uint32_t crc;
@@ -640,6 +655,7 @@ bool WriteZipStoreBytes(std::vector<uint8_t>& outBytes,
     };
     std::vector<CdRecord> cds;
     cds.reserve(entries.size());
+    std::set<std::string> seenLowerNames;
 
     for (const auto& entry : entries) {
         std::string normName, pathErr;
@@ -647,8 +663,22 @@ bool WriteZipStoreBytes(std::vector<uint8_t>& outBytes,
             if (err) *err = pathErr;
             return false;
         }
+        if (normName.size() > 0xFFFFu) {
+            if (err) *err = "entry filename exceeds ZIP32 limit: " + normName;
+            return false;
+        }
+        std::string dedupKey = ToLowerAscii(normName);
+        if (!seenLowerNames.insert(dedupKey).second) {
+            if (err) *err = "duplicate entry in ZIP archive: " + normName;
+            return false;
+        }
         if (entry.data.size() > 0xFFFFFFFFULL) {
             if (err) *err = "entry exceeds 4GB ZIP32 limit: " + normName;
+            return false;
+        }
+        if (outBytes.size() > 0xFFFFFFFFULL
+            || outBytes.size() + 30ULL + normName.size() + entry.data.size() > 0xFFFFFFFFULL) {
+            if (err) *err = "archive exceeds 4GB ZIP32 limit";
             return false;
         }
         uint32_t offset = static_cast<uint32_t>(outBytes.size());
@@ -673,6 +703,10 @@ bool WriteZipStoreBytes(std::vector<uint8_t>& outBytes,
         cds.push_back({normName, crc, size, offset});
     }
 
+    if (outBytes.size() > 0xFFFFFFFFULL) {
+        if (err) *err = "central directory offset exceeds 4GB ZIP32 limit";
+        return false;
+    }
     uint32_t cdOffset = static_cast<uint32_t>(outBytes.size());
     for (const auto& r : cds) {
         WriteLe32(outBytes, 0x02014b50u);
@@ -694,7 +728,11 @@ bool WriteZipStoreBytes(std::vector<uint8_t>& outBytes,
         WriteLe32(outBytes, r.offset);
         outBytes.insert(outBytes.end(), r.name.begin(), r.name.end());
     }
-    uint32_t cdSize = static_cast<uint32_t>(outBytes.size()) - cdOffset;
+    if (outBytes.size() - cdOffset > 0xFFFFFFFFULL) {
+        if (err) *err = "central directory size exceeds 4GB ZIP32 limit";
+        return false;
+    }
+    uint32_t cdSize = static_cast<uint32_t>(outBytes.size() - cdOffset);
 
     // End of Central Directory
     WriteLe32(outBytes, 0x06054b50u);

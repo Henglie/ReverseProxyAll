@@ -22,11 +22,12 @@ public:
 
     void watch(const std::filesystem::path& dir, ChangeCallback cb);
     void stop();
+    bool isActive() const { return active_.load(); }
 
 private:
-    void runLoop(std::filesystem::path dir, ChangeCallback cb);
+    void runLoop(std::filesystem::path dir, ChangeCallback cb, void* stopEvent);
 
-    std::mutex mu_;
+    std::mutex lifecycleMu_;
     std::atomic<bool> active_{false};
     void* stopEvent_ = nullptr;
     std::thread worker_;

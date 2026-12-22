@@ -58,6 +58,39 @@ ZipPromptPlacement ZipPromptPlacementFromString(const std::string& s, bool* ok) 
     return ZipPromptPlacement::TextboxOnly;
 }
 
+std::string ProtocolFormatToString(ProtocolFormat f) {
+    switch (f) {
+        case ProtocolFormat::Json: return "json";
+        case ProtocolFormat::Markdown: return "md";
+    }
+    return "json";
+}
+
+ProtocolFormat ProtocolFormatFromString(const std::string& s, bool* ok) {
+    if (ok) *ok = true;
+    std::string low = s;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (low == "json") return ProtocolFormat::Json;
+    if (low == "md" || low == "markdown") return ProtocolFormat::Markdown;
+    if (ok) *ok = false;
+    return ProtocolFormat::Json;
+}
+
+std::string NormalizeProfileProtocolFormat(const std::string& s, bool* ok) {
+    if (ok) *ok = true;
+    std::string low = s;
+    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (low.empty() || low == "inherit" || low == "default" || low == "auto") return "inherit";
+    if (low == "md" || low == "markdown") return "md";
+    if (low == "json") return "json";
+    if (ok) *ok = false;
+    return "inherit";
+}
+
 Json WebProfile::toJson() const {
     Json root = Json::MakeObject();
     root["id"] = id;
@@ -85,11 +118,16 @@ Json WebProfile::toJson() const {
     ctx["default_mode"] = ContextSyncModeToString(defaultContextMode);
     ctx["allow_checkpoint"] = allowCheckpoint;
     ctx["context_window_estimate"] = contextWindowEstimate;
+    ctx["max_output_tokens"] = maxOutputTokens;
     root["context"] = std::move(ctx);
 
     Json rep = Json::MakeObject();
     rep["mode"] = repairMode;
     root["repair"] = std::move(rep);
+
+    Json proto = Json::MakeObject();
+    proto["format"] = protocolFormat;
+    root["protocol"] = std::move(proto);
 
     Json sec = Json::MakeObject();
     sec["require_export_confirmation"] = requireExportConfirmation;
@@ -129,11 +167,11 @@ bool WebProfile::FromJson(const Json& j, WebProfile& out, std::string* err) {
                 return false;
             }
         }
-        p.maxFiles = std::clamp<int>(static_cast<int>(inp->getInt("max_files", p.maxFiles)), 1, 100);
-        p.maxFileSizeMb = std::clamp<int>(static_cast<int>(inp->getInt("max_file_size_mb", p.maxFileSizeMb)), 1, 500);
-        p.maxZipTotalMb = std::clamp<int>(static_cast<int>(inp->getInt("max_zip_total_mb", p.maxZipTotalMb)), 1, 500);
-        p.maxZipFiles = std::clamp<int>(static_cast<int>(inp->getInt("max_zip_files", p.maxZipFiles)), 1, 500);
-        p.textBatchMaxChars = std::clamp<int>(static_cast<int>(inp->getInt("text_batch_max_chars", p.textBatchMaxChars)), 4000, 1000000);
+        p.maxFiles = static_cast<int>(std::clamp<int64_t>(inp->getInt("max_files", p.maxFiles), 1, 100));
+        p.maxFileSizeMb = static_cast<int>(std::clamp<int64_t>(inp->getInt("max_file_size_mb", p.maxFileSizeMb), 1, 500));
+        p.maxZipTotalMb = static_cast<int>(std::clamp<int64_t>(inp->getInt("max_zip_total_mb", p.maxZipTotalMb), 1, 500));
+        p.maxZipFiles = static_cast<int>(std::clamp<int64_t>(inp->getInt("max_zip_files", p.maxZipFiles), 1, 500));
+        p.textBatchMaxChars = static_cast<int>(std::clamp<int64_t>(inp->getInt("text_batch_max_chars", p.textBatchMaxChars), 4000, 1000000));
         p.reserveAggregateSlot = inp->getBool("reserve_aggregate_slot", p.reserveAggregateSlot);
         p.supportsImages = inp->getBool("supports_images", p.supportsImages);
         p.supportsZip = inp->getBool("supports_zip", p.supportsZip);
@@ -153,7 +191,7 @@ bool WebProfile::FromJson(const Json& j, WebProfile& out, std::string* err) {
             if (err) *err = "invalid input_mode (expected plain_text | limited_files | zip_store)";
             return false;
         }
-        p.maxFiles = std::clamp<int>(static_cast<int>(j.getInt("max_files", p.maxFiles)), 1, 100);
+        p.maxFiles = static_cast<int>(std::clamp<int64_t>(j.getInt("max_files", p.maxFiles), 1, 100));
         p.supportsImages = j.getBool("supports_images", p.supportsImages);
         p.supportsZip = j.getBool("supports_zip", p.supportsZip);
     }
@@ -176,12 +214,47 @@ bool WebProfile::FromJson(const Json& j, WebProfile& out, std::string* err) {
             }
         }
         p.allowCheckpoint = ctx->getBool("allow_checkpoint", p.allowCheckpoint);
-        p.contextWindowEstimate = std::clamp<int>(
-            static_cast<int>(ctx->getInt("context_window_estimate", p.contextWindowEstimate)), 8000, 2000000);
+        const int64_t rawCtxWin = ctx->has("context_window_estimate")
+                                      ? ctx->getInt("context_window_estimate", p.contextWindowEstimate)
+                                      : ctx->getInt("context_window", p.contextWindowEstimate);
+        p.contextWindowEstimate = static_cast<int>(std::clamp<int64_t>(rawCtxWin, 8000, 10000000));
+        p.maxOutputTokens = static_cast<int>(
+            std::clamp<int64_t>(ctx->getInt("max_output_tokens", p.maxOutputTokens), 1024, 1000000));
+    } else {
+        if (j.has("context_window_estimate") || j.has("context_window")) {
+            const int64_t rawCtxWin = j.has("context_window_estimate")
+                                          ? j.getInt("context_window_estimate", p.contextWindowEstimate)
+                                          : j.getInt("context_window", p.contextWindowEstimate);
+            p.contextWindowEstimate = static_cast<int>(std::clamp<int64_t>(rawCtxWin, 8000, 10000000));
+        }
+        if (j.has("max_output_tokens")) {
+            p.maxOutputTokens = static_cast<int>(
+                std::clamp<int64_t>(j.getInt("max_output_tokens", p.maxOutputTokens), 1024, 1000000));
+        }
     }
 
     if (const Json* rep = j.get("repair"); rep && rep->isObject()) {
-        p.repairMode = rep->getString("mode", "pure");
+        p.repairMode = rep->getString("mode", p.id == "rpa-smart" ? "smart" : "pure");
+    } else if (p.id == "rpa-smart") {
+        p.repairMode = "smart";
+    }
+
+    if (const Json* proto = j.get("protocol"); proto && proto->isObject()) {
+        if (proto->has("format")) {
+            bool ok = false;
+            p.protocolFormat = NormalizeProfileProtocolFormat(proto->getString("format"), &ok);
+            if (!ok) {
+                if (err) *err = "invalid protocol.format (expected inherit | md | json)";
+                return false;
+            }
+        }
+    } else if (j.has("protocol_format") && j.get("protocol_format")->isString()) {
+        bool ok = false;
+        p.protocolFormat = NormalizeProfileProtocolFormat(j.getString("protocol_format"), &ok);
+        if (!ok) {
+            if (err) *err = "invalid protocol_format (expected inherit | md | json)";
+            return false;
+        }
     }
 
     if (const Json* sec = j.get("security"); sec && sec->isObject()) {

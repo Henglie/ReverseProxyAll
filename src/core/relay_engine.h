@@ -28,6 +28,7 @@ struct HostTurnRequest {
     std::vector<ConversationMessage> messages;
     std::vector<CandidateExportFile> exportFiles;
     std::optional<ContextSyncMode> forceSyncMode;
+    std::optional<ProtocolFormat> forceProtocolFormat;
 
     static bool FromJson(const Json& j, HostTurnRequest& out, std::string* err = nullptr);
     Json toJson() const;
@@ -78,8 +79,9 @@ public:
                                 std::filesystem::path& outSavedPath,
                                 std::string* err = nullptr);
 
-    // Context synchronization controls
+    // Context synchronization & protocol controls
     bool switchSessionContextMode(const std::string& sessionId, ContextSyncMode mode, std::string* err = nullptr);
+    bool switchSessionProtocolFormat(const std::string& sessionId, ProtocolFormat format, std::string* err = nullptr);
     bool switchSessionNewWebChat(const std::string& sessionId, std::string* err = nullptr);
     bool switchSessionProfile(const std::string& sessionId, const std::string& profileId, std::string* err = nullptr);
 
